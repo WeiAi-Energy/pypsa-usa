@@ -3,6 +3,16 @@
 
 ## Unreleased
 
+- **Reconductoring and DLR investment** (`lines: reconductoring`, `lines: dlr`; needs
+  pypsa-bill and the HIFLD line ratings). The new rule `build_line_upgrades` groups the
+  base lines of each model line by voltage class. Per class and period the optimisation
+  chooses the share reconductored and the shares with DLR, on original and on
+  reconductored conductors; it also chooses DLR on new-build capacity. Reconductoring
+  adds capacity without changing the impedance, at `cost_ratio` times the cost of
+  building each base line new, and does not count against `lv`/`lc`. New build changes
+  the impedance as parallel circuits of the 500 kV line type (with `voltage_factor`: the
+  line's highest class). `lines: piecewise_expansion_costs` is removed.
+
 - **Temperature-dependent thermal derate replaces the EIA-860 seasonal derate**
   ([#850](https://github.com/PyPSA/pypsa-usa/issues/850)). Thermal units get
   `p_max_pu(t) = 1 - FOR(T_bus(t))`, with forced outage rate vs. temperature per prime

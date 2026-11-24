@@ -10,7 +10,11 @@ limits it to a share of the line's capacity ``s_nom`` (that of the last period, 
 
 - lies between ``sssc_nom_min`` and the next period's capacity (the last period's is
   ``sssc_nom``),
-- bounds ``|q_sssc|`` in that period's snapshots,
+- bounds ``|q_sssc|`` in that period's snapshots (with the iterative expansion's
+  method="slp", ``|q_sssc| <= sssc_nom_<period> - Vbar (S - Sbar)`` to first order in
+  the period's line capacity ``S``, with the rating ``Sbar`` and SSSC voltage ``Vbar``
+  of the last iterate that pypsa-bill stores: the SSSC need not grow with its line,
+  but its phase shift ``sssc_nom / S`` falls as the line grows),
 - replaces ``sssc_nom`` in that period's investment cost, and
 - is limited to ``sssc_nom_max_pu`` times the line's capacity in that period,
   ``s_nom_<period>`` where pypsa-bill stages the line's capacity, or its fixed
@@ -44,6 +48,35 @@ COMPENSATION = "Line-q_sssc"
 
 def _da(series: pd.Series) -> xr.DataArray:
     return xr.DataArray(series.to_numpy(), coords={"name": series.index}, dims="name")
+
+
+def _rating_shift(n: pypsa.Network, names: pd.Index, period):
+    """``(Vbar_p * S_p, Vbar_p * Sbar_p)`` over ``names`` where the iteration stored a voltage, else ``(None, None)``.
+
+    ``S_p`` is the line capacity of ``period`` (``Line-s_nom_<period>`` of a staged line,
+    ``Line-s_nom`` otherwise), ``Sbar_p``/``Vbar_p`` the rating and SSSC voltage of the last
+    iterate that pypsa-bill stored (method="slp").
+    """
+    m = n.model
+    c = n.components["Line"]
+    voltage = c.sssc_reference_voltage(names, period)
+    rating = c.sssc_reference_rating(names, period)
+    left = names[(voltage > 0).to_numpy()]
+    parts = []
+    for var_name in (period_capacity_variable(c.name, "s_nom", period), "Line-s_nom"):
+        if var_name not in m.variables or left.empty:
+            continue
+        sub = left.intersection(m[var_name].indexes["name"])
+        if not sub.empty:
+            parts.append(_da(voltage[sub]) * m[var_name].sel(name=sub))
+            left = left.difference(sub)
+    if not parts:
+        return None, None
+    empty = {"vars": -1, "coeffs": 0.0, "const": 0.0}
+    shift = linopy.merge(parts, dim="name") if len(parts) > 1 else parts[0]
+    with_shift = pd.Index(shift.indexes["name"])
+    at_ref = (voltage * rating).where(names.isin(with_shift), 0.0)
+    return shift.reindex(name=names, fill_value=empty), _da(at_ref)
 
 
 def add_period_sssc_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
@@ -86,12 +119,17 @@ def add_period_sssc_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
         capacity[period] = cap
         m.add_constraints(cap - following <= 0, name=f"Line-{NOM}_{period}-monotonic")
 
-        # the compensation of the period's snapshots stays within the period's capacity
+        # the compensation of the period's snapshots stays within the period's capacity;
+        # with method="slp", |q| <= Q - Vbar (S - Sbar) to first order in the line capacity
         sns_p = sns[sns.get_level_values(0) == period]
         q_p = q.sel(name=ext, snapshot=sns_p)
         active = c.da.active.sel(name=ext, snapshot=sns_p)
-        m.add_constraints(q_p + cap >= 0, name=f"Line-{NOM}_{period}-q_sssc-lower", mask=active)
-        m.add_constraints(q_p - cap <= 0, name=f"Line-{NOM}_{period}-q_sssc-upper", mask=active)
+        lower, upper, slack = q_p + cap, q_p - cap, 0.0
+        shift, at_ref = _rating_shift(n, ext, period)
+        if shift is not None:
+            lower, upper, slack = lower - shift, upper + shift, at_ref
+        m.add_constraints(lower >= -slack, name=f"Line-{NOM}_{period}-q_sssc-lower", mask=active)
+        m.add_constraints(upper <= slack, name=f"Line-{NOM}_{period}-q_sssc-upper", mask=active)
 
         # sssc_nom_<period> <= sssc_nom_max_pu * s_nom_<period>
         line_capacity = period_capacity_variable(c.name, "s_nom", period)

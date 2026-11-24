@@ -39,12 +39,11 @@ from opts.bidirectional_link import add_bidirectional_link_constraints
 from opts.interchange import add_interchange_constraints
 from opts.interfaces import add_interface_transmission_limits
 from opts.land import add_land_use_constraints
-from opts.piecewise_transmission import (
-    add_piecewise_line_costs,
-    attach_piecewise_line_costs,
+from opts.line_upgrades import (
+    add_line_upgrade_constraints,
+    attach_line_upgrades,
     correct_iterated_objective,
-    read_piecewise_line_costs,
-    store_piecewise_line_costs,
+    store_line_upgrades,
 )
 from opts.policy import (
     add_regional_co2limit,
@@ -225,9 +224,9 @@ def extra_functionality(n, snapshots):
     # Per-period SSSC capacities (`lines: sssc`), limited by the per-period line capacities above
     add_period_sssc_constraints(n, snapshots)
 
-    # Convex piecewise expansion costs of lines (`lines: piecewise_expansion_costs`); needs the
-    # per-period capacities and cost limits above
-    add_piecewise_line_costs(n, snapshots)
+    # Reconductoring and DLR investment (`lines: reconductoring`, `lines: dlr`); widens the
+    # flow limits of every period, so after the per-period transmission constraints above
+    add_line_upgrade_constraints(n, snapshots)
 
     # Apply aggregate interface transmission limits if configured
     if config["model_topology"].get("interface_transmission_limits", False):
@@ -298,8 +297,9 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs):
         status, condition = n.optimize.optimize_transmission_expansion_iteratively(
             **kwargs,
         )
-        # the final solve's lines were charged at capital_cost; charge curve lines along their curves
-        correct_iterated_objective(n, kwargs.get("snapshots"), kwargs.get("multi_investment_periods", False))
+        # the final solve's lines were charged at capital_cost, their uprate included;
+        # charge the uprate at its reconductoring cost
+        correct_iterated_objective(n, kwargs.get("snapshots"))
 
     if status != "ok" and not rolling_horizon:
         logger.warning(
@@ -417,6 +417,7 @@ def solve_network(n, config, solving, opts="", **kwargs):
             run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs)
             store_period_transmission_capacity(n, n.investment_periods)
             store_period_sssc_capacity(n, n.investment_periods)
+            store_line_upgrades(n)
         case "myopic":
             _stash_original_nominal(n)
             for i, planning_horizon in enumerate(n.investment_periods):
@@ -428,6 +429,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
 
                 run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs)
                 store_period_transmission_capacity(n, [planning_horizon])
+                # the next horizon starts from the reconductoring and DLR built so far
+                store_line_upgrades(n)
                 # lines are not frozen between horizons; keep what is built, so that their
                 # capacity does not decrease from one horizon to the next
                 ext = n.lines.s_nom_extendable
@@ -443,7 +446,6 @@ def solve_network(n, config, solving, opts="", **kwargs):
         case _:
             raise ValueError(f"Invalid foresight option: '{foresight}'. Must be 'perfect' or 'myopic'.")
 
-    store_piecewise_line_costs(n)
     return n
 
 
@@ -484,8 +486,16 @@ if __name__ == "__main__":
     )
 
     # measured from today's s_nom, so attach before any solve changes it
-    if snakemake.input.get("piecewise_line_costs"):
-        attach_piecewise_line_costs(n, read_piecewise_line_costs(snakemake.input.piecewise_line_costs))
+    if snakemake.input.get("line_upgrade_classes"):
+        lines_cfg = snakemake.config["lines"]
+        attach_line_upgrades(
+            n,
+            classes=pd.read_csv(snakemake.input.line_upgrade_classes, index_col=[0, 1]),
+            per_line=pd.read_csv(snakemake.input.line_upgrade_lines, index_col=0),
+            hourly=pd.read_parquet(snakemake.input.line_upgrade_hourly),
+            reconductor=bool(lines_cfg.get("reconductoring", {}).get("enable", False)),
+            dlr=bool(lines_cfg.get("dlr", {}).get("enable", False)),
+        )
 
     n = solve_network(
         n,

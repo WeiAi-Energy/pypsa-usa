@@ -1,0 +1,124 @@
+"""Per voltage class reconductoring and DLR data of the model lines (build_line_upgrades)."""
+
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import pypsa
+import pytest
+
+sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
+
+from build_line_upgrades import KM_PER_MILE, annual_factor, build_line_upgrades
+from constants import HOURS_PER_YEAR
+
+YEAR = 2013
+LINE_TYPES = {230.0: "Al/St 240/40 2-bundle 220.0", 500.0: "Al/St 560/50 4-bundle 750.0"}
+RECONDUCTORING = {"capacity_multiplier": {138: 2.0, 345: 1.5}, "cost_ratio": {138: 0.25, 345: 0.5}}
+DLR = {"capex": 80000.0, "lifetime": 20, "wacc_real": 0.036, "fom_fraction": 0.015}
+
+
+@pytest.fixture
+def setup(tmp_path):
+    base = pypsa.Network()
+    base.add("Bus", ["a", "b"], v_nom=230.0)
+    # two parallel base lines of different classes join a and b
+    base.add(
+        "Line",
+        ["0", "1"],
+        bus0="a",
+        bus1="b",
+        s_nom=[100.0, 300.0],
+        x=0.1,
+        length=[16.09344, 32.18688],  # 10 and 20 miles
+        v_nom=[138.0, 345.0],
+    )
+    model = pypsa.Network()
+    model.add("Bus", ["a", "b"], v_nom=230.0)
+    model.add("Line", "ab", bus0="a", bus1="b", s_nom=800.0, x=2.0, length=30.0)
+
+    busmaps = []
+    for name in ["busmap_b", "busmap_s", "busmap_c"]:
+        fn = tmp_path / f"{name}.csv"
+        pd.Series(["a", "b"], index=pd.Index(["a", "b"], name="Bus"), name="busmap").to_csv(fn)
+        busmaps.append(str(fn))
+
+    hours = pd.date_range(f"{YEAR}-01-01", periods=HOURS_PER_YEAR, freq="h", tz="UTC")
+    rng = np.random.default_rng(0)
+    slr = pd.DataFrame({"0": rng.uniform(0.9, 1.1, HOURS_PER_YEAR), "1": rng.uniform(0.9, 1.1, HOURS_PER_YEAR)})
+    dlr = pd.DataFrame({"1": rng.uniform(0.8, 1.6, HOURS_PER_YEAR), "0": rng.uniform(0.8, 1.6, HOURS_PER_YEAR)})
+    slr_fn, dlr_fn = tmp_path / f"slr_{YEAR}.csv", tmp_path / f"dlr_{YEAR}.csv"
+    slr.round(3).to_csv(slr_fn)  # rows numbered 0 ... 8759
+    dlr.round(3).set_axis(pd.Index(hours.astype(str), name="hour")).to_csv(dlr_fn)
+    costs = pd.DataFrame(
+        {"capex_per_mw_km": [1000.0], "cost_recovery_period_years": [1.0], "wacc_real": [0.0], "fom_fraction": [0.0]},
+        index=["HVAC overhead"],
+    )
+    return base, busmaps, model, str(slr_fn), str(dlr_fn), costs, slr.round(3), dlr.round(3)
+
+
+def build(setup, **kwargs):
+    base, busmaps, model, slr_fn, dlr_fn, costs, _, _ = setup
+    return build_line_upgrades(
+        base_network=base,
+        busmap_files=busmaps,
+        network=model,
+        slr_file=slr_fn,
+        dlr_file=dlr_fn,
+        costs=costs,
+        reconductoring=RECONDUCTORING,
+        dlr=DLR,
+        line_types=LINE_TYPES,
+        year=YEAR,
+        **kwargs,
+    )
+
+
+def test_classes_of_parallel_lines(setup):
+    table, per_line, _ = build(setup)
+    assert list(table.index) == [("ab", 138.0), ("ab", 345.0)]
+    low, high = table.loc[("ab", 138.0)], table.loc[("ab", 345.0)]
+    # base capacity shares, scaled to the model line's 800 MW
+    assert low.omega == pytest.approx(0.25)
+    assert low.s_nom_class == pytest.approx(200.0)
+    assert high.s_nom_class == pytest.approx(600.0)
+    assert low.uprate == pytest.approx(200.0)  # x2
+    assert high.uprate == pytest.approx(300.0)  # x1.5
+    # cost of building the line new at 1000 per MW-km, one-year recovery: per line
+    assert low.reconductor_cost == pytest.approx(0.25 * 1000.0 * 16.09344 * 200.0)
+    assert high.reconductor_cost == pytest.approx(0.5 * 1000.0 * 32.18688 * 600.0)
+    a = annual_factor(20, 0.036, 0.015)
+    assert low.dlr_cost == pytest.approx(a * 80000.0 * 10.0)
+    assert high.dlr_cost == pytest.approx(a * 80000.0 * 20.0)
+    assert per_line.at["ab", "v_new"] == 500.0
+    assert per_line.at["ab", "dlr_new_cost"] > 0
+
+
+def test_hourly_ratings_per_class(setup):
+    _, _, _, _, _, _, slr, dlr = setup
+    _, _, hourly = build(setup)
+    np.testing.assert_allclose(hourly["slr|ab|138"], slr["0"], atol=6e-5)
+    gap = np.minimum(dlr["1"].to_numpy(np.float32), 1.3) - slr["1"].to_numpy(np.float32)
+    np.testing.assert_allclose(hourly["gap|ab|345"], gap, atol=1e-4)
+    assert (hourly.filter(like="gap|").to_numpy() + hourly.filter(like="slr|").to_numpy()).max() <= 1.3 + 1e-4
+
+
+def test_new_build_voltage_and_impedance_factor(setup):
+    _, per_line, _ = build(setup, voltage_factor=True)
+    assert per_line.at["ab", "v_new"] == 345.0  # highest class; line type of 230 kV, the nearest configured
+    catalogue = pypsa.Network().line_types.loc[LINE_TYPES[230.0]]
+    rating = np.sqrt(3) * 345.0 * catalogue.i_nom
+    x_new = catalogue.x_per_length * 30.0 / 345.0**2
+    expected = (2.0 / 230.0**2 * 800.0) / (x_new * rating)
+    assert per_line.at["ab", "kappa"] == pytest.approx(expected)
+    assert per_line.at["ab", "dlr_new_cost"] == pytest.approx(
+        annual_factor(20, 0.036, 0.015) * 80000.0 * 30.0 / KM_PER_MILE / rating
+    )
+
+
+def test_unlisted_voltage_class_is_refused(setup):
+    base = setup[0]
+    base.lines.loc["0", "v_nom"] = 69.0
+    with pytest.raises(ValueError, match="69"):
+        build(setup)

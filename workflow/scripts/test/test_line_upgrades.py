@@ -1,0 +1,167 @@
+"""Reconductoring and DLR investment (opts.line_upgrades); needs pypsa-bill."""
+
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import pypsa
+import pytest
+
+sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
+
+from opts.line_upgrades import (
+    PREFIX,
+    add_line_upgrade_constraints,
+    attach_line_upgrades,
+    correct_iterated_objective,
+    hourly_to_snapshots,
+    store_line_upgrades,
+)
+
+pytestmark = pytest.mark.skipif(
+    "s_nom_uprate_max" not in pypsa.Network().lines.columns,
+    reason="needs pypsa-bill (Line attribute s_nom_uprate_max)",
+)
+
+SOLVER = {"solver_name": "highs", "solver_options": {"output_flag": False}}
+N1 = 0.7
+GAP = 0.3
+WEATHER_YEAR = 2012
+
+
+def triangle(periods=(2030,), loads=None) -> pypsa.Network:
+    """a-b-c cycle; only a-c is extendable; demand at c, cheap generation at a."""
+    loads = loads or {2030: 120.0}
+    n = pypsa.Network()
+    hours = pd.date_range(f"{periods[0]}-01-01", periods=2, freq="h")
+    n.set_snapshots(pd.MultiIndex.from_product([list(periods), hours], names=["period", "timestep"]))
+    n.investment_periods = list(periods)
+    n.add("Bus", ["a", "b", "c"], v_nom=230.0, carrier="AC")
+    for name, bus0, bus1 in [("ab", "a", "b"), ("bc", "b", "c"), ("ac", "a", "c")]:
+        n.add("Line", name, bus0=bus0, bus1=bus1, x=10.0, r=1.0, s_nom=100.0, length=10.0, s_max_pu=N1)
+    n.lines.loc["ac", ["s_nom_extendable", "s_nom_min", "capital_cost"]] = [True, 100.0, 50.0]
+    n.add("Generator", "cheap", bus="a", p_nom=1000.0, marginal_cost=10.0)
+    n.add("Generator", "dear", bus="c", p_nom=1000.0, marginal_cost=500.0)
+    p_set = pd.Series([loads[p] for p in n.snapshots.get_level_values(0)], index=n.snapshots)
+    n.add("Load", "load", bus="c", p_set=p_set)
+    n.config = {"lines": {"N1_derate": N1}}
+    return n
+
+
+def upgrade_data(n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa=1.0):
+    classes = pd.DataFrame(
+        {
+            "line": ["ac"],
+            "v_nom": [230.0],
+            "omega": [1.0],
+            "s_nom_class": [100.0],
+            "miles": [6.2],
+            "uprate": [100.0],
+            "reconductor_cost": [reconductor_cost],
+            "dlr_cost": [dlr_cost],
+        },
+    ).set_index(["line", "v_nom"])
+    per_line = pd.DataFrame({"v_new": [500.0], "kappa": [kappa], "dlr_new_cost": [dlr_new_cost]}, index=["ac"])
+    hours = pd.date_range(f"{WEATHER_YEAR}-01-01", periods=48, freq="h", name="timestep")
+    hourly = pd.DataFrame({"slr|ac|230": 1.0, "gap|ac|230": GAP}, index=hours)
+    return classes, per_line, hourly
+
+
+def solve(n, **upgrades):
+    classes, per_line, hourly = upgrade_data(n, **upgrades.pop("data", {}))
+    attach_line_upgrades(n, classes, per_line, hourly, **upgrades)
+    n.optimize(multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER)
+    store_line_upgrades(n)
+    return n
+
+
+def volume_limit(n):
+    n.add(
+        "GlobalConstraint",
+        "lv",
+        type="transmission_volume_expansion_limit",
+        carrier_attribute="AC",
+        sense="<=",
+        constant=float(n.lines.at["ac", "length"] * n.lines.at["ac", "s_nom"]),
+    )
+
+
+def test_hourly_to_snapshots_averages_the_hours_of_each_snapshot():
+    n = triangle()
+    n.snapshot_weightings.loc[:, "stores"] = [1.0, 3.0]
+    hours = pd.date_range(f"{WEATHER_YEAR}-01-01", periods=6, freq="h")
+    hourly = pd.DataFrame({"x": np.arange(6.0)}, index=hours)
+    out = hourly_to_snapshots(hourly, n)
+    assert out["x"].tolist() == [0.0, 2.0]  # hour 0, mean of hours 1-3
+
+
+def test_reconductoring_takes_the_uprate_outside_the_volume_limit():
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    solve(n, reconductor=True, dlr=False)
+    lines = n.lines
+    added = lines.at["ac", "s_nom_opt"] - 100.0
+    assert added > 1.0
+    assert lines.at["ac", "s_nom_uprate_opt"] == pytest.approx(added, abs=1e-6)
+    assert lines.at["ac", "reconductored_opt"] == pytest.approx(added, abs=1e-6)
+    # the uprate costs its reconductoring, not capital_cost
+    rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
+    assert rho == pytest.approx(added / 100.0, abs=1e-6)
+
+
+def test_dlr_widens_the_flow_limit():
+    n = triangle(loads={2030: 120.0})
+    n.lines.loc["ac", "s_nom_extendable"] = False  # only DLR can help
+    solve(n, reconductor=False, dlr=True)
+    flow = n.lines_t.p0["ac"].abs().max()
+    assert flow > N1 * 100.0 + 1e-3
+    d_o = float(n.model[f"{PREFIX}-d_o"].solution.sel(name="ac").max())
+    assert flow <= N1 * 100.0 * (1 + GAP * d_o) + 1e-6
+    assert n.lines.at["ac", "dlr_capacity_opt"] == pytest.approx(100.0 * d_o, abs=1e-6)
+
+
+def test_dear_dlr_is_not_built():
+    n = triangle(loads={2030: 120.0})
+    n.lines.loc["ac", "s_nom_extendable"] = False
+    solve(n, reconductor=False, dlr=True, data={"dlr_cost": 1e9})
+    assert float(n.model[f"{PREFIX}-d_o"].solution.sum()) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_dlr_on_reconductored_lines_needs_reconductoring():
+    n = triangle(loads={2030: 160.0})
+    volume_limit(n)
+    solve(n, reconductor=True, dlr=True, data={"reconductor_cost": 1.0, "dlr_cost": 1.0})
+    sol = {k: float(n.model[f"{PREFIX}-{k}"].solution.sum()) for k in ("rho", "d_o", "d_r")}
+    assert sol["d_r"] <= sol["rho"] + 1e-9
+    assert sol["rho"] + sol["d_o"] <= 1.0 + 1e-9
+
+
+def test_iterative_final_solve_holds_the_uprate():
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    classes, per_line, hourly = upgrade_data(n, dlr_cost=1e9)  # reconductoring is cheaper here
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
+    n.optimize.optimize_transmission_expansion_iteratively(
+        max_iterations=2, multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER
+    )
+    uprate = n.lines.at["ac", "s_nom_uprate_opt"]
+    assert uprate > 1.0
+    # the final solve spread the held uprate over the classes
+    rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
+    assert rho == pytest.approx(uprate / 100.0, abs=1e-6)
+    before = n.objective
+    correction = correct_iterated_objective(n)
+    assert correction == pytest.approx(-50.0 * uprate, rel=1e-6)
+    assert n.objective == pytest.approx(before + correction)
+    # reconductoring keeps the impedance
+    assert n.lines.at["ac", "x"] == pytest.approx(10.0)
+
+
+def test_shares_do_not_decrease_over_periods():
+    n = triangle(periods=(2030, 2040), loads={2030: 120.0, 2040: 80.0})
+    volume_limit(n)
+    solve(n, reconductor=True, dlr=True)
+    rho = n.model[f"{PREFIX}-rho"].solution.sel(name="ac").sum("slot").to_pandas()
+    assert rho.iloc[1] >= rho.iloc[0] - 1e-9
+    assert n.lines.at["ac", "reconductored_2030_opt"] <= n.lines.at["ac", "reconductored_opt"] + 1e-6

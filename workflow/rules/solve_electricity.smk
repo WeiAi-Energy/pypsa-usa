@@ -15,15 +15,12 @@ def ev_policy_input(wildcards):
         return []
 
 
-def piecewise_line_costs_input(wildcards):
-    return config["lines"].get("piecewise_expansion_costs") or []
-
-
 rule solve_network:
     params:
         solving=config_provider("solving"),
         foresight=config_provider("foresight"),
     input:
+        unpack(line_upgrade_files),
         network=NETWORKS
         + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}.nc",
         flowgates="repo_data/ReEDS_Constraints/transmission/transmission_capacity_init_AC_ba_NARIS2024.csv",
@@ -33,7 +30,6 @@ rule solve_network:
         interface_limits=config["electricity"]["transmission_interface_limits"],
         pop_layout=pop_layout_input,
         ev_policy=ev_policy_input,
-        piecewise_line_costs=piecewise_line_costs_input,
     output:
         network=RESULTS
         + "{interconnect}/networks/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}.nc",

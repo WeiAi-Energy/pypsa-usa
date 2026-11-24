@@ -358,7 +358,26 @@ properties:
       length_factor: {type: number}
       regional_costs: {type: boolean}
       voltage_factor: {type: boolean}
-      piecewise_expansion_costs: {type: [string, "null"]}
+      reconductoring:
+        type: object
+        additionalProperties: false
+        properties:
+          enable: {type: boolean}
+          capacity_multiplier:
+            type: object
+            additionalProperties: {type: number, minimum: 1}
+          cost_ratio:
+            type: object
+            additionalProperties: {type: number, minimum: 0}
+      dlr:
+        type: object
+        additionalProperties: false
+        properties:
+          enable: {type: boolean}
+          capex: {type: number, minimum: 0}
+          lifetime: {type: number, exclusiveMinimum: 0}
+          wacc_real: {type: number, minimum: 0}
+          fom_fraction: {type: number, minimum: 0}
       sssc:
         type: object
         additionalProperties: false

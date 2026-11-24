@@ -174,6 +174,79 @@ def calendar_labels(year: int) -> pd.DatetimeIndex:
     return hours[~((hours.month == 2) & (hours.day == 29))]
 
 
+def base_lines_in_file_order(base_network: pypsa.Network, rating_file: str) -> pd.DataFrame:
+    """Lines of the base network in the column order of ``rating_file``, checked to be the same set."""
+    base = base_network.lines.copy()
+    base.index = base.index.astype(str)
+    columns = pd.Index(read_header(rating_file)[1:])
+    if set(columns) != set(base.index):
+        raise ValueError(
+            f"{rating_file} has {len(columns)} line columns, the base network has {len(base)} lines and the IDs "
+            f"differ (e.g. {sorted(set(columns) ^ set(base.index))[:5]}): the ratings were computed for another "
+            "base network (check model_topology: transmission_network).",
+        )
+    return base.loc[columns]
+
+
+def stream_weighted(rating_file: str, weights_t, cap: float | None = None) -> tuple[np.ndarray, list]:
+    """
+    ``(hours x columns, first-column strings)``: each block of ``rating_file`` times ``weights_t``.
+
+    ``weights_t`` is a sparse (columns x base lines) matrix in the file's column order.
+    ``cap`` clips each base line's rating from above before weighting.
+    """
+    t0 = time.time()
+    parts, stamps = [], []
+    n_capped = n_values = 0
+    for block_stamps, values in read_rating_blocks(rating_file):
+        if cap is not None:
+            above = values > cap  # nan compares False and stays nan
+            n_capped += int(above.sum())
+            n_values += int(np.isfinite(values).sum())
+            values[above] = np.float32(cap)
+        parts.append(np.asarray(weights_t.dot(values.T).T, dtype=np.float32))
+        stamps.extend(block_stamps)
+        logger.info(f"  {len(stamps)} of {HOURS_PER_YEAR} hours aggregated ({time.time() - t0:.0f}s).")
+    if cap is not None:
+        logger.info(
+            f"Capped {n_capped / max(n_values, 1):.1%} of base line-hours at a relative rating of {cap} "
+            "before the aggregation.",
+        )
+    return np.vstack(parts), stamps
+
+
+def hour_labels(stamps: list, rating_file: str, year: int | None = None) -> pd.DatetimeIndex:
+    """
+    Labels of the rows of ``rating_file`` on the weather year's 365-day calendar.
+
+    The first column holds either the timestamps of the hours (``dlr_2012.csv``) or
+    their row numbers 0 ... 8759 (``slr_2012.csv``), which need the weather ``year``.
+    """
+    first = pd.Index(stamps, dtype=str)
+    if first.str.fullmatch(r"\d+").all():  # row numbers instead of timestamps
+        if year is None:
+            raise ValueError(f"{rating_file} numbers its rows instead of naming the hours; the weather year is needed.")
+        if len(first) != HOURS_PER_YEAR or (first.astype(int) != np.arange(HOURS_PER_YEAR)).any():
+            raise ValueError(f"Expected rows 0 ... {HOURS_PER_YEAR - 1} in {rating_file}, got {len(first)} rows.")
+        logger.info(f"Rows 0 ... {HOURS_PER_YEAR - 1} placed by position on the 365-day calendar of {year}.")
+        return calendar_labels(year)
+    stamps = pd.DatetimeIndex(pd.to_datetime(first, utc=True)).tz_localize(None)
+    if year is not None and stamps[0].year != year:
+        raise ValueError(f"{rating_file} starts in {stamps[0].year}, not in the weather year {year}.")
+    year = stamps[0].year
+    if len(stamps) != HOURS_PER_YEAR or stamps[0] != pd.Timestamp(year=year, month=1, day=1):
+        raise ValueError(
+            f"Expected {HOURS_PER_YEAR} hourly rows from 1 January 00:00 in {rating_file}, "
+            f"got {len(stamps)} from {stamps[0]}.",
+        )
+    labels = calendar_labels(year)
+    if (stamps != labels).any():
+        logger.info(
+            f"Rows placed by position on the 365-day calendar of {year} (input runs {stamps[0]} - {stamps[-1]})."
+        )
+    return labels
+
+
 def aggregate_dynamic_line_rating(
     dlr_file: str,
     base_network: pypsa.Network,
@@ -191,65 +264,14 @@ def aggregate_dynamic_line_rating(
     0 ... 8759 (``slr_2012.csv``), which need the weather ``year``.
     """
     t0 = time.time()
-    base = base_network.lines[["bus0", "bus1", "s_nom"]].copy()
-    base.index = base.index.astype(str)
-
-    columns = pd.Index(read_header(dlr_file)[1:])
-    if set(columns) != set(base.index):
-        raise ValueError(
-            f"{dlr_file} has {len(columns)} line columns, the base network has {len(base)} lines and the IDs differ "
-            f"(e.g. {sorted(set(columns) ^ set(base.index))[:5]}): the DLR was computed for another base network "
-            "(check model_topology: transmission_network).",
-        )
-    base = base.loc[columns]  # file column order
-
+    base = base_lines_in_file_order(base_network, dlr_file)
     bus_to_model = compose_busmaps(pd.unique(pd.concat([base.bus0, base.bus1])), busmap_files)
     branches = model_branches(network)
     weights, mapped = rating_weights(base, bus_to_model, branches)
-    weights_t = weights.T.tocsr()
 
-    parts, stamps = [], []
-    n_capped = n_values = 0
-    for block_stamps, values in read_rating_blocks(dlr_file):
-        if cap is not None:
-            above = values > cap  # nan compares False and stays nan
-            n_capped += int(above.sum())
-            n_values += int(np.isfinite(values).sum())
-            values[above] = np.float32(cap)
-        parts.append(np.asarray(weights_t.dot(values.T).T, dtype=np.float32))
-        stamps.extend(block_stamps)
-        logger.info(f"  {len(stamps)} of {HOURS_PER_YEAR} hours aggregated ({time.time() - t0:.0f}s).")
-    rating = np.vstack(parts)
+    rating, stamps = stream_weighted(dlr_file, weights.T.tocsr(), cap)
     rating[:, ~mapped] = 1.0
-    if cap is not None:
-        logger.info(
-            f"Capped {n_capped / max(n_values, 1):.1%} of base line-hours at a relative rating of {cap} "
-            "before the aggregation.",
-        )
-
-    first = pd.Index(stamps, dtype=str)
-    if first.str.fullmatch(r"\d+").all():  # row numbers instead of timestamps
-        if year is None:
-            raise ValueError(f"{dlr_file} numbers its rows instead of naming the hours; the weather year is needed.")
-        if len(first) != HOURS_PER_YEAR or (first.astype(int) != np.arange(HOURS_PER_YEAR)).any():
-            raise ValueError(f"Expected rows 0 ... {HOURS_PER_YEAR - 1} in {dlr_file}, got {len(first)} rows.")
-        labels = calendar_labels(year)
-        logger.info(f"Rows 0 ... {HOURS_PER_YEAR - 1} placed by position on the 365-day calendar of {year}.")
-    else:
-        stamps = pd.DatetimeIndex(pd.to_datetime(first, utc=True)).tz_localize(None)
-        if year is not None and stamps[0].year != year:
-            raise ValueError(f"{dlr_file} starts in {stamps[0].year}, not in the weather year {year}.")
-        year = stamps[0].year
-        if len(stamps) != HOURS_PER_YEAR or stamps[0] != pd.Timestamp(year=year, month=1, day=1):
-            raise ValueError(
-                f"Expected {HOURS_PER_YEAR} hourly rows from 1 January 00:00 in {dlr_file}, "
-                f"got {len(stamps)} from {stamps[0]}.",
-            )
-        labels = calendar_labels(year)
-        if (stamps != labels).any():
-            logger.info(
-                f"Rows placed by position on the 365-day calendar of {year} (input runs {stamps[0]} - {stamps[-1]})."
-            )
+    labels = hour_labels(stamps, dlr_file, year)
 
     out = pd.DataFrame(rating, index=pd.Index(labels, name="timestep"), columns=branches.index).round(4)
     m = out.loc[:, mapped].to_numpy()

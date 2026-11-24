@@ -1484,6 +1484,88 @@ rule build_dynamic_line_rating:
         "../scripts/build_dynamic_line_rating.py"
 
 
+def line_upgrades_enabled():
+    """Reconductoring or DLR investment (lines.reconductoring / lines.dlr) is switched on."""
+    lines = config["lines"]
+    return bool(
+        lines.get("reconductoring", {}).get("enable", False)
+        or lines.get("dlr", {}).get("enable", False)
+    )
+
+
+def line_upgrade_files(wildcards):
+    """Inputs of solve_network for reconductoring and DLR investment, or none.
+
+    They need the HIFLD line ratings (interconnect usa, transmission_network hifld and
+    a weather year in LINE_RATING_YEARS); other setups solve without upgrades.
+    """
+    if not line_upgrades_enabled() or line_rating_kind(wildcards) is None:
+        return {}
+    if (
+        config["lines"].get("dlr", {}).get("enable", False)
+        and config["lines"]["dynamic_line_rating"]
+    ):
+        raise ValueError(
+            "lines.dlr invests in DLR on top of the static ratings: set lines.dynamic_line_rating: false."
+        )
+    stem = (
+        f"{wildcards.interconnect}/line_upgrades_{line_rating_year()}"
+        f"_s{wildcards.simpl}_c{wildcards.clusters}"
+    )
+    return {
+        "line_upgrade_classes": PROFILES + stem + "_classes.csv",
+        "line_upgrade_lines": PROFILES + stem + "_lines.csv",
+        "line_upgrade_hourly": PROFILES + stem + "_hourly.parquet",
+    }
+
+
+rule build_line_upgrades:
+    wildcard_constraints:
+        rating_year=r"\d{4}",
+    params:
+        reconductoring=config_provider("lines", "reconductoring"),
+        dlr=config_provider("lines", "dlr"),
+        line_types=config_provider("lines", "types"),
+        voltage_factor=config_provider("lines", "voltage_factor", default=False),
+        regional_costs=config_provider("lines", "regional_costs", default=True),
+        length_factor=config_provider("lines", "length_factor"),
+        dollar_year=config_provider("costs", "dollar_year"),
+        costs=config_provider("costs"),
+    input:
+        slr=DATA + "slr_{rating_year}.csv",
+        dlr=DATA + "dlr_{rating_year}.csv",
+        base_network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        busmap_b=BUSMAPS + "{interconnect}/busmap_b.csv",
+        busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
+        busmap_c=BUSMAPS + "{interconnect}/busmap_s{simpl}_{clusters}.csv",
+        network=NETWORKS + "{interconnect}/elec_s{simpl}_c{clusters}_ec.nc",
+        costs=RESOURCES
+        + f"costs/costs_{config['scenario']['planning_horizons'][0]}.csv",
+        transmission_distance_cost="repo_data/ReEDS_Constraints/transmission/transmission_distance_cost_500kVac_county.csv",
+        transmission_basecost="repo_data/ReEDS_Constraints/transmission/rev_transmission_basecost.csv",
+    output:
+        classes=PROFILES
+        + "{interconnect}/line_upgrades_{rating_year}_s{simpl}_c{clusters}_classes.csv",
+        lines=PROFILES
+        + "{interconnect}/line_upgrades_{rating_year}_s{simpl}_c{clusters}_lines.csv",
+        hourly=PROFILES
+        + "{interconnect}/line_upgrades_{rating_year}_s{simpl}_c{clusters}_hourly.parquet",
+    log:
+        LOGS
+        + "{interconnect}/build_line_upgrades_{rating_year}_s{simpl}_c{clusters}.log",
+    benchmark:
+        (
+            BENCHMARKS
+            + "{interconnect}/build_line_upgrades_{rating_year}_s{simpl}_c{clusters}"
+        )
+    threads: 1
+    resources:
+        mem_mb=lambda wildcards, input, attempt: 12000 * attempt,
+        walltime=config_provider("walltime", "build_line_upgrades", default="02:00:00"),
+    script:
+        "../scripts/build_line_upgrades.py"
+
+
 rule prepare_network:
     params:
         time_resolution=config_provider("clustering", "temporal", "resolution_elec"),
