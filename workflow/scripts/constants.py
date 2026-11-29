@@ -50,7 +50,7 @@ HIFLD_TRANSMISSION_LINES_URL = (
 #: Zenodo record of the hourly relative line ratings of the HIFLD base network
 #: (``dlr_{year}.csv`` dynamic, ``slr_{year}.csv`` static; one column per base line),
 #: and the weather years it holds.
-LINE_RATING_RECORD = "24452558"
+LINE_RATING_RECORD = "24644528"
 LINE_RATING_YEARS = (2012,)
 
 #: Zenodo record of each ReEDS VRE resource (one file per land-access scenario).
