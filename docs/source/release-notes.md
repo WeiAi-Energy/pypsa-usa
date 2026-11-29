@@ -17,6 +17,13 @@
 - **Ramp limits are rescaled to the snapshot length for every generator**, not only with
   unit commitment: they are given per hour, and PyPSA applies them per snapshot.
 
+- **The ERM's shadow storage is grouped**: storage units with the same parameters,
+  activity and ERM regions share one shadow storage of their summed capacity
+  (`ShadowStorage-*`, groups in `n.erm_storage_groups`), which gives the same optimum with
+  far fewer variables (on the 3072-county test, ~0.9 M shadow columns before). Shadow
+  storage exists only where its units are active; before, a unit built in a later period
+  had unconstrained shadow variables in the earlier ones.
+
 - **Reconductoring and DLR investment** (`lines: reconductoring`, `lines: dlr`; needs
   pypsa-bill and the HIFLD line ratings). The new rule `build_line_upgrades` groups the
   base lines of each model line by voltage class. Per class and period the optimisation

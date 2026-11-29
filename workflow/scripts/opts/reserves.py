@@ -9,11 +9,9 @@ import logging
 
 import numpy as np
 import pandas as pd
-import pypsa
 from linopy import merge
 from opts._helpers import get_region_buses
 from opts.representative_periods import previous_in_block
-from pypsa.descriptors import nominal_attrs
 from xarray import DataArray
 
 logger = logging.getLogger(__name__)
@@ -109,208 +107,183 @@ def _margin_per_snapshot(n, sns, erm):
     return margin
 
 
-def define_SU_reserve_constraints(n, sns):
-    """Energy-balance constraints for the StorageUnit RESERVES shadow variables.
+# The ERM's shadow storage. Every storage unit in an ERM region gets a shadow operation
+# (dispatch, charge, state of charge) that only the ERM sees, as in GenX's capacity reserve
+# margin. The ERM constraint uses only the shadow's regional sum, so units with the same
+# parameters, activity and ERM regions share one shadow storage of their summed capacity:
+# a feasible profile of the group, split in proportion to capacity, is feasible for every
+# member (all its constraints are homogeneous in the capacity), and the members' profiles
+# sum to a feasible group profile. Units with time-varying parameters, inflow or an initial
+# state of charge stay on their own.
+SHADOW = "ShadowStorage"  # not "StorageUnit-...": PyPSA maps StorageUnit-<attr> variables onto n.storage_units
+GROUP = "group"
+GROUP_STATIC = [
+    "sign",
+    "max_hours",
+    "p_max_pu",
+    "p_min_pu",
+    "efficiency_store",
+    "efficiency_dispatch",
+    "standing_loss",
+    "cyclic_state_of_charge",
+    "cyclic_state_of_charge_per_period",
+    "state_of_charge_initial_per_period",
+]
+GROUP_TIME_VARYING = ["p_max_pu", "p_min_pu", "efficiency_store", "efficiency_dispatch", "standing_loss", "inflow"]
+_EMPTY_TERM = {"vars": -1, "coeffs": 0.0, "const": 0.0}
 
-    Mirrors pypsa v1.3's internal ``define_storage_unit_constraints`` (xarray
-    model-space via ``n.optimize._window`` and ``c.da``) so that MultiIndex
-    snapshots align under xarray >= 2026; only the variable names differ
-    (``*_RESERVES``) and there is no spill term in the shadow system.
+
+def shadow_storage_groups(n, sns, regions: dict) -> pd.DataFrame:
     """
+    Shadow storage group of every storage unit in an ERM region.
+
+    Returns a frame indexed by unit with the columns ``group`` (label; a unit alone
+    keeps its own name) and ``regions`` (the ERM regions of its bus, joined by ``+``).
+    """
+    c = n.components["StorageUnit"]
+    static = c.static
+    empty = pd.DataFrame(columns=[GROUP, "regions"])
+    if static.empty or not regions:
+        return empty
+    membership = pd.DataFrame({r: static.bus.isin(buses) for r, buses in regions.items()}, index=static.index)
+    names = membership.index[membership.any(axis=1)]
+    if names.empty:
+        return empty
+    columns = membership.columns.to_numpy()
+    signature = pd.Series(["+".join(columns[row]) for row in membership.loc[names].to_numpy()], index=names)
+    activity = c.get_activity_mask(sns)[names].to_numpy()
+    active_key = pd.Series([np.packbits(col).tobytes().hex() for col in activity.T], index=names)
+    alone = pd.Series(False, index=names)
+    for attr in GROUP_TIME_VARYING:
+        dynamic = c.dynamic.get(attr)
+        if dynamic is not None and not dynamic.empty:
+            alone |= names.isin(dynamic.columns)
+    if "inflow" in static:
+        alone |= static.loc[names, "inflow"].astype(float).ne(0)
+    alone |= static.loc[names, "state_of_charge_initial"].astype(float).ne(0)
+    keys = static.loc[names, [a for a in GROUP_STATIC if a in static]].astype(str).agg("|".join, axis=1)
+    keys = signature + "|" + keys + "|" + active_key
+    keys[alone] = names[alone.to_numpy()]
+    sizes = keys.value_counts()
+    first = keys.drop_duplicates()
+    label = pd.Series(
+        [
+            name if sizes[key] == 1 else f"{signature[name]}|{static.at[name, 'carrier']}|{i}"
+            for i, (name, key) in enumerate(first.items())
+        ],
+        index=first.to_numpy(),
+    )
+    return pd.DataFrame({GROUP: keys.map(label), "regions": signature})
+
+
+def _representatives(groups: pd.DataFrame) -> pd.Series:
+    """First member of each group, indexed by group label."""
+    first = groups[GROUP].reset_index().drop_duplicates(GROUP).set_index(GROUP).iloc[:, 0]
+    first.index.name = GROUP
+    return first
+
+
+def _at_groups(da, representative: pd.Series) -> DataArray:
+    """``da`` (over ``name``) at each group's representative unit, over ``group``."""
+    out = da.sel(name=representative.to_numpy())
+    return out.rename(name=GROUP).assign_coords({GROUP: representative.index.to_numpy()})
+
+
+def add_shadow_storage(n, sns, groups: pd.DataFrame) -> None:
+    """Variables and constraints of the grouped shadow storage (see ``shadow_storage_groups``)."""
     m = n.model
-    component = "StorageUnit"
-    dim = "snapshot"
-    window = n.optimize._window.subset(sns)
-    c_obj = n.components[component]
-
-    if c_obj.static.empty:
+    if groups.empty or f"{SHADOW}-p_dispatch" in m.variables:
         return
+    c = n.components["StorageUnit"]
+    members = groups[GROUP]
+    representative = _representatives(groups)
+    labels = pd.Index(representative.index, name=GROUP)
 
-    active = c_obj.da.active.sel(snapshot=sns, name=c_obj.active_assets)
+    active = _at_groups(c.da.active.sel(snapshot=sns), representative)
+    coords = active.coords
+    dispatch = m.add_variables(coords=coords, name=f"{SHADOW}-p_dispatch", mask=active)
+    store = m.add_variables(coords=coords, name=f"{SHADOW}-p_store", mask=active)
+    soc = m.add_variables(coords=coords, name=f"{SHADOW}-state_of_charge", mask=active)
 
+    # capacity of each group: its members' extendable p_nom plus their fixed p_nom
+    capacity = m.add_variables(lower=0, coords=[labels], name=f"{SHADOW}-p_nom")
+    extendable = c.static.p_nom_extendable.reindex(members.index).astype(bool)
+    fixed = c.static.p_nom.reindex(members.index).where(~extendable, 0.0).groupby(members).sum()
+    lhs = 1 * capacity
+    ext = members.index[extendable.to_numpy()]
+    if not ext.empty:
+        owner = DataArray(members[ext].to_numpy(), coords={"name": ext}, dims="name", name=GROUP)
+        summed = (1 * m["StorageUnit-p_nom"].sel(name=ext)).groupby(owner).sum()
+        lhs = lhs - summed.reindex({GROUP: labels}, fill_value=_EMPTY_TERM)
+    rhs = DataArray(fixed.reindex(labels).fillna(0.0).to_numpy(), coords=[labels])
+    m.add_constraints(lhs, "=", rhs, name=f"{SHADOW}-p_nom-definition")
+
+    for attr, var in (("p_dispatch", dispatch), ("p_store", store), ("state_of_charge", soc)):
+        min_pu, max_pu = c.get_bounds_pu(attr=attr)
+        if "snapshot" in min_pu.dims:
+            min_pu, max_pu = min_pu.sel(snapshot=sns), max_pu.sel(snapshot=sns)
+        min_pu, max_pu = _at_groups(min_pu, representative), _at_groups(max_pu, representative)
+        m.add_constraints(var - min_pu * capacity, ">=", 0, name=f"{SHADOW}-{attr}-lower", mask=active)
+        m.add_constraints(var - max_pu * capacity, "<=", 0, name=f"{SHADOW}-{attr}-upper", mask=active)
+
+    _shadow_energy_balance(n, sns, representative, active, dispatch, store, soc)
+    n.erm_storage_groups = groups
+    logger.info(
+        f"ERM shadow storage: {len(members)} storage units in {len(labels)} groups "
+        f"({int((members.value_counts() == 1).sum())} of one unit).",
+    )
+
+
+def _shadow_energy_balance(n, sns, representative, active, dispatch, store, soc) -> None:
+    """Energy balance of the shadow storage; mirrors PyPSA's StorageUnit balance without spill."""
+    m = n.model
+    c = n.components["StorageUnit"]
+    window = n.optimize._window.subset(sns)
     eh = window.snapshot_weightings("stores")
 
-    eff_stand = (1 - c_obj.da.standing_loss.sel(snapshot=sns, name=c_obj.active_assets)) ** eh
-    eff_dispatch = c_obj.da.efficiency_dispatch.sel(snapshot=sns, name=c_obj.active_assets)
-    eff_store = c_obj.da.efficiency_store.sel(snapshot=sns, name=c_obj.active_assets)
+    def at(attr):
+        da = c.da[attr]
+        if "snapshot" in da.dims:
+            da = da.sel(snapshot=sns)
+        return _at_groups(da, representative)
 
-    soc = m[f"{component}-state_of_charge_RESERVES"]
-
-    lhs = [
-        (-1, soc),
-        (-1 / eff_dispatch * eh, m[f"{component}-p_dispatch_RESERVES"]),
-        (eff_store * eh, m[f"{component}-p_store_RESERVES"]),
-    ]
+    eff_stand = (1 - at("standing_loss")) ** eh
+    eff_dispatch = at("efficiency_dispatch")
+    eff_store = at("efficiency_store")
+    # only units alone have inflow or an initial state of charge, so the representative's is the group's
+    rhs = -at("inflow") * eh
+    lhs = [(-1, soc), (-1 / eff_dispatch * eh, dispatch), (eff_store * eh, store)]
+    name = f"{SHADOW}-energy_balance"
 
     # representative periods: cycle within each period, like the real storage balance
     previous_in_period = previous_in_block(n, soc, sns)
     if previous_in_period is not None:
         lhs += [(eff_stand, previous_in_period)]
-        rhs = -c_obj.da.inflow.sel(snapshot=sns, name=c_obj.active_assets) * eh
-        m.add_constraints(m.linexpr(*lhs), "=", rhs, name=f"{component}-energy_balance_RESERVES", mask=active)
+        m.add_constraints(m.linexpr(*lhs), "=", rhs, name=name, mask=active)
         return
 
+    dim = "snapshot"
     # mask `include_previous_soc` excludes the first snapshot for non-cyclic assets
-    noncyclic_b = ~c_obj.da.cyclic_state_of_charge.sel(name=c_obj.active_assets)
+    noncyclic_b = ~at("cyclic_state_of_charge")
     include_previous_soc = (active.cumsum(dim) != 1).where(noncyclic_b, True)
-
     previous_soc = soc.where(active).ffill(dim).roll(snapshot=1).ffill(dim)
-
-    # inflow and initial soc for noncyclic assets go to rhs
-    soc_init = c_obj.da.state_of_charge_initial.sel(name=c_obj.active_assets)
-    rhs = -c_obj.da.inflow.sel(snapshot=sns, name=c_obj.active_assets) * eh
+    soc_init = at("state_of_charge_initial")
 
     if n._multi_invest:
         # per-period cycling / initial-value reset, exactly as pypsa v1 does it
-        per_period = c_obj.da.cyclic_state_of_charge_per_period.sel(
-            name=c_obj.active_assets,
-        ) | c_obj.da.state_of_charge_initial_per_period.sel(name=c_obj.active_assets)
-
+        per_period = at("cyclic_state_of_charge_per_period") | at("state_of_charge_initial_per_period")
         previous_soc_pp = window.roll_within_periods(soc)
-
         within_period = ~window.period_start_mask()
-        include_previous_soc_pp = active & (
-            within_period | c_obj.da.cyclic_state_of_charge_per_period.sel(name=c_obj.active_assets)
-        )
-
-        # the per-period inclusion is carried by the `include_previous_soc`
-        # coefficient (not by masking `previous_soc_pp` to NaN, which v1 reads
-        # as an absent term and would drop the period-start energy-balance row)
+        include_previous_soc_pp = active & (within_period | at("cyclic_state_of_charge_per_period"))
+        # the per-period inclusion is carried by the `include_previous_soc` coefficient (not
+        # by masking `previous_soc_pp` to NaN, which v1 reads as an absent term and would
+        # drop the period-start energy-balance row)
         previous_soc = previous_soc.where(~per_period, previous_soc_pp)
-        include_previous_soc = include_previous_soc_pp.where(
-            per_period,
-            include_previous_soc,
-        )
+        include_previous_soc = include_previous_soc_pp.where(per_period, include_previous_soc)
 
     lhs += [(eff_stand * include_previous_soc, previous_soc)]
-
-    lhs = m.linexpr(*lhs)
     rhs = rhs.where(include_previous_soc, rhs - soc_init)
-
-    m.add_constraints(lhs, "=", rhs, name=f"{component}-energy_balance_RESERVES", mask=active)
-
-
-def define_operational_constraints_for_extendables(
-    n: pypsa.Network,
-    sns: pd.Index,
-    c: str,
-    attr: str,
-) -> None:
-    """
-    Sets power dispatch constraints for extendable devices for a given
-    component and a given attribute.
-
-    Parameters
-    ----------
-    n : pypsa.Network
-    sns : pd.Index
-        Snapshots of the constraint.
-    c : str
-        name of the network component
-    attr : str
-        name of the attribute, e.g. 'p'
-    """
-    lhs_lower: DataArray | tuple
-    lhs_upper: DataArray | tuple
-
-    c_obj = n.components[c]
-    ext_i = c_obj.extendables
-
-    if ext_i.empty:
-        return
-    if isinstance(ext_i, pd.MultiIndex):
-        ext_i = ext_i.unique(level="name")
-
-    min_pu, max_pu = c_obj.get_bounds_pu(attr=attr)
-    min_pu = min_pu.sel(name=ext_i)
-    max_pu = max_pu.sel(name=ext_i)
-    if "snapshot" in min_pu.dims:
-        min_pu = min_pu.sel(snapshot=sns)
-        max_pu = max_pu.sel(snapshot=sns)
-
-    dispatch = n.model[f"{c}-{attr}_RESERVES"].sel(name=ext_i)
-    capacity = n.model[f"{c}-{nominal_attrs[c]}"].sel(name=ext_i)
-
-    active = c_obj.da.active.sel(name=ext_i, snapshot=sns)
-
-    lhs_lower = dispatch - min_pu * capacity
-    lhs_upper = dispatch - max_pu * capacity
-
-    n.model.add_constraints(
-        lhs_lower,
-        ">=",
-        0,
-        name=f"{c}-ext-{attr}-lower_RESERVES",
-        mask=active,
-    )
-    n.model.add_constraints(
-        lhs_upper,
-        "<=",
-        0,
-        name=f"{c}-ext-{attr}-upper_RESERVES",
-        mask=active,
-    )
-
-
-def define_operational_constraints_for_non_extendables(
-    n: pypsa.Network,
-    sns: pd.Index,
-    c: str,
-    attr: str,
-) -> None:
-    """
-    Sets power dispatch constraints for non-extendable and non-commitable
-    assets for a given component and a given attribute.
-
-    Parameters
-    ----------
-    n : pypsa.Network
-    sns : pd.Index
-        Snapshots of the constraint.
-    c : str
-        name of the network component
-    attr : str
-        name of the attribute, e.g. 'p'
-    """
-    dispatch_lower: DataArray | tuple
-    dispatch_upper: DataArray | tuple
-
-    c_obj = n.components[c]
-    fix_i = c_obj.fixed.difference(c_obj.committables)
-
-    if fix_i.empty:
-        return
-
-    nominal_fix = c_obj.da[nominal_attrs[c]].sel(name=fix_i)
-    min_pu, max_pu = c_obj.get_bounds_pu(attr=attr)
-    min_pu = min_pu.sel(name=fix_i)
-    max_pu = max_pu.sel(name=fix_i)
-    if "snapshot" in min_pu.dims:
-        min_pu = min_pu.sel(snapshot=sns)
-        max_pu = max_pu.sel(snapshot=sns)
-
-    lower = min_pu * nominal_fix
-    upper = max_pu * nominal_fix
-
-    active = c_obj.da.active.sel(name=fix_i, snapshot=sns)
-
-    dispatch_lower = n.model[f"{c}-{attr}_RESERVES"].sel(name=fix_i)
-    dispatch_upper = n.model[f"{c}-{attr}_RESERVES"].sel(name=fix_i)
-
-    n.model.add_constraints(
-        dispatch_lower,
-        ">=",
-        lower,
-        name=f"{c}-fix-{attr}-lower_RESERVES",
-        mask=active,
-    )
-    n.model.add_constraints(
-        dispatch_upper,
-        "<=",
-        upper,
-        name=f"{c}-fix-{attr}-upper_RESERVES",
-        mask=active,
-    )
+    m.add_constraints(m.linexpr(*lhs), "=", rhs, name=name, mask=active)
 
 
 def _get_regional_demand(n, region_buses):
@@ -381,8 +354,8 @@ def define_erm_regional_constraints(
     region do not enter. Because the imports are the same flows as in the energy
     balance, this is equivalent to holding ``erm * demand`` of headroom in the region.
 
-    Generators count with ``p_nom * p_max_pu``; storage counts with its shadow
-    (RESERVES) dispatch. Activity masks drop assets that are not built or retired.
+    Generators count with ``p_nom * p_max_pu``; storage counts with the dispatch minus
+    charge of its shadow storage group (``ShadowStorage-*``, see ``shadow_storage_groups``). Activity masks drop assets that are not built or retired.
     Emitting generators get no credit in planning horizons whose national CO2 limit
     is zero, since they cannot dispatch there and are not firm capacity.
 
@@ -455,14 +428,20 @@ def define_erm_regional_constraints(
         expr = expr.where(DataArray(_gen_credit_activity(ext_gens)))
         exprs.append(expr.sum("name"))
 
-    # Storage: shadow dispatch minus shadow charge
-    region_su = n.storage_units.index[n.storage_units.bus.isin(buses)]
-    if not region_su.empty:
-        sign = DataArray(n.storage_units.sign.loc[region_su]) if "sign" in n.storage_units else 1
-        su_activity = DataArray(_activity("StorageUnit", region_su))
-        for attr, s in [("p_dispatch_RESERVES", 1), ("p_store_RESERVES", -1)]:
-            expr = (s * sign * m[f"StorageUnit-{attr}"].sel(name=region_su)).where(su_activity)
-            exprs.append(expr.sum("name"))
+    # Storage: shadow dispatch minus shadow charge of the shadow storage groups in the region
+    groups = getattr(n, "erm_storage_groups", None)
+    if groups is not None and not groups.empty and f"{SHADOW}-p_dispatch" in m.variables:
+        inside = groups["regions"].str.split("+").map(lambda regions: region_name in regions)
+        representative = _representatives(groups[inside.to_numpy()])
+        if not representative.empty:
+            sign = DataArray(
+                n.storage_units.sign.loc[representative.to_numpy()].to_numpy(),
+                coords={GROUP: representative.index.to_numpy()},
+                dims=GROUP,
+            )
+            for attr, s in [("p_dispatch", 1), ("p_store", -1)]:
+                var = m[f"{SHADOW}-{attr}"].sel({GROUP: representative.index.to_numpy()})
+                exprs.append((s * sign * var).sum(GROUP))
 
     # Actual flows across the region boundary
     if not n.lines.empty:
@@ -550,8 +529,6 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
     dict of fractions by planning horizon, or the name of a prm_annual.csv column
     (``nerc``, ``static``), which gives the region's margin per planning horizon.
     """
-    model = n.model
-
     # Get ERM data: dict {region_name: erm_value}
     # Default to 15% reserve margin for all regions if not specified
     default_erm = {"all": 0.15}
@@ -578,6 +555,7 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
             f"in those periods.",
         )
 
+    regions = {}
     for region_name, erm_value in erm_dict.items():
         region_name = region_name.strip()
         if erm_value is None:  # a null margin switches off a region inherited from a lower config layer
@@ -586,38 +564,16 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
         if isinstance(erm_value, dict):
             erm_value = pd.Series(erm_value)
         region_buses = get_region_buses(n, [region_name])
+        if not region_buses.empty:
+            regions[region_name] = (erm_value, region_buses)
 
-        if region_buses.empty:
-            continue
+    # one shadow storage per group of interchangeable storage units (see shadow_storage_groups)
+    groups = shadow_storage_groups(n, snapshots, {r: buses.index for r, (_, buses) in regions.items()})
+    add_shadow_storage(n, snapshots, groups)
 
+    for region_name, (erm_value, region_buses) in regions.items():
         level = erm_value.round(4).to_dict() if isinstance(erm_value, pd.Series) else erm_value
         logger.info(f"Adding ERM constraint for {region_name} with reserve level {level}")
-
-        # Create model variables to track storage contributions (only once)
-        c = "StorageUnit"
-        if not n.storage_units.empty and f"{c}-p_dispatch_RESERVES" not in model.variables:
-            model.add_variables(
-                -np.inf,
-                model.variables["StorageUnit-p_dispatch"].upper,
-                name=f"{c}-p_dispatch_RESERVES",
-            )
-            model.add_variables(
-                -np.inf,
-                model.variables["StorageUnit-p_store"].upper,
-                name=f"{c}-p_store_RESERVES",
-            )
-            model.add_variables(
-                -np.inf,
-                model.variables["StorageUnit-state_of_charge"].upper,
-                name=f"{c}-state_of_charge_RESERVES",
-            )
-            define_SU_reserve_constraints(n, snapshots)
-            define_operational_constraints_for_extendables(n, snapshots, c, "state_of_charge")
-            define_operational_constraints_for_extendables(n, snapshots, c, "p_dispatch")
-            define_operational_constraints_for_extendables(n, snapshots, c, "p_store")
-            define_operational_constraints_for_non_extendables(n, snapshots, c, "state_of_charge")
-            define_operational_constraints_for_non_extendables(n, snapshots, c, "p_dispatch")
-            define_operational_constraints_for_non_extendables(n, snapshots, c, "p_store")
 
         # Lines and links contribute their actual flows (Line-s, Link-p), which
         # PyPSA already bounds, so no shadow transmission variables are needed.

@@ -88,14 +88,15 @@ def _regional_reserve_slack(n, buses, erm_value):
     p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu", snapshots)[gens]
     capacity = (p_max_pu * n.generators.p_nom_opt[gens]).sum(axis=1)
 
-    # storage enters with its shadow (RESERVES) dispatch
+    # storage enters with the dispatch of its shadow storage group
     su = n.storage_units.index[n.storage_units.bus.isin(buses)]
     if not su.empty:
+        groups = n.erm_storage_groups.loc[su, "group"].unique()
         shadow = (
-            n.model.solution["StorageUnit-p_dispatch_RESERVES"].to_pandas()
-            - n.model.solution["StorageUnit-p_store_RESERVES"].to_pandas()
+            n.model.solution["ShadowStorage-p_dispatch"].to_pandas()
+            - n.model.solution["ShadowStorage-p_store"].to_pandas()
         )
-        capacity = capacity + shadow[su].sum(axis=1).values
+        capacity = capacity + shadow[groups].sum(axis=1).values
 
     # lines and links enter with their actual flows across the region boundary
     def net_import(c, flow, efficiency=None):
@@ -532,3 +533,64 @@ def test_erm_margin_from_prm_column(multi_period_reserve_network, tmp_path):
 
     with pytest.raises(ValueError, match="no row"):
         _erm_rhs(n.copy(), {"NERC1": "nerc"}, prm_file=path)
+
+
+def test_shadow_storage_masked_where_inactive(multi_period_reserve_network):
+    """Shadow storage exists only where its units are active; units active in other periods are apart."""
+    n = multi_period_reserve_network.copy()
+    n.add("StorageUnit", "later", bus="z1", p_nom=100.0, max_hours=4.0, carrier="battery", build_year=2040)
+    n.optimize.create_model(multi_investment_periods=True)
+    add_ERM_constraints(n, n.snapshots, regional_erm_data={"all": 0.15})
+    m = n.model
+    groups = n.erm_storage_groups["group"]
+    later = groups["later"]
+    assert (groups == later).sum() == 1
+    period = n.snapshots.get_level_values(0)
+    for attr in ("p_dispatch", "p_store", "state_of_charge"):
+        shadow = m[f"ShadowStorage-{attr}"].labels.to_pandas()
+        assert (shadow.loc[period == 2030, later] == -1).all()
+        assert (shadow.loc[period == 2040, later] != -1).all()
+
+
+def test_shadow_storage_groups(reserve_margin_network):
+    """Identical units in the same ERM regions share a shadow storage; others stay apart."""
+    n = reserve_margin_network.copy()
+    n.storage_units.drop(n.storage_units.index, inplace=True)
+    kw = {"bus": "z1", "carrier": "battery", "p_nom": 50.0, "max_hours": 4.0, "efficiency_store": 0.9}
+    n.add("StorageUnit", ["a", "b"], **kw)
+    n.add("StorageUnit", "longer", **{**kw, "max_hours": 8.0})
+    n.add("StorageUnit", "elsewhere", **{**kw, "bus": "z3"})
+    n.add("StorageUnit", "hydro", **{**kw, "inflow": 1.0})
+    n.optimize.create_model(multi_investment_periods=True)
+    # NERC1 is bus z1, NERC2 buses z2 and z3
+    add_ERM_constraints(n, n.snapshots, regional_erm_data={"NERC1": 0.15, "NERC2": 0.15})
+    groups = n.erm_storage_groups
+    assert groups.at["a", "group"] == groups.at["b", "group"]
+    assert groups["group"].nunique() == 4
+    assert groups.at["elsewhere", "regions"] == "NERC2"
+    assert groups.at["hydro", "group"] == "hydro"
+    m = n.model
+    assert m["ShadowStorage-p_dispatch"].shape[1] == 4
+
+
+def test_shadow_storage_grouping_is_exact(reserve_margin_network):
+    """Two identical units of 50 MW give the same optimum as one of 100 MW."""
+    objectives = []
+    for units in (["a", "b"], ["ab"]):
+        n = reserve_margin_network.copy()
+        n.storage_units.drop(n.storage_units.index, inplace=True)
+        p_nom = 100.0 / len(units)
+        n.add(
+            "StorageUnit", units, bus="z1", carrier="battery", p_nom=p_nom, max_hours=4.0, cyclic_state_of_charge=True
+        )
+
+        def extra_functionality(n, sns):
+            add_ERM_constraints(n, sns, regional_erm_data={"all": 0.9})
+
+        status, _ = n.optimize(
+            solver_name="glpk", multi_investment_periods=True, extra_functionality=extra_functionality
+        )
+        assert status == "ok"
+        assert n.erm_storage_groups["group"].nunique() == 1
+        objectives.append(n.objective)
+    assert objectives[0] == pytest.approx(objectives[1], rel=1e-8)

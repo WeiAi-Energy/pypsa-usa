@@ -295,9 +295,10 @@ def test_erm_shadow_storage_cycles_within_each_period(representative_network):
 
     _, starts, ends = _blocks(n)
     sol = n.model.solution
-    soc = sol["StorageUnit-state_of_charge_RESERVES"].sel(name="battery").to_numpy()
-    store = sol["StorageUnit-p_store_RESERVES"].sel(name="battery").to_numpy()
-    dispatch = sol["StorageUnit-p_dispatch_RESERVES"].sel(name="battery").to_numpy()
+    group = n.erm_storage_groups.at["battery", "group"]
+    soc = sol["ShadowStorage-state_of_charge"].sel(group=group).to_numpy()
+    store = sol["ShadowStorage-p_store"].sel(group=group).to_numpy()
+    dispatch = sol["ShadowStorage-p_dispatch"].sel(group=group).to_numpy()
     np.testing.assert_allclose(
         soc[starts],
         soc[ends] + 0.9 * store[starts] - dispatch[starts] / 0.9,
