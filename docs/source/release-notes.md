@@ -10,6 +10,10 @@
   dispatch bounds already imply (at least `max(p_max_pu) - min(p_min_pu, 0)` per
   snapshot) are dropped for non-committable generators and links, so they add no rows.
 
+- **RPS and CES constraints count energy**: generation and demand are weighted by
+  `snapshot_weightings.generators`, so representative periods and segments count with the
+  hours they stand for, not as equal snapshots.
+
 - **Ramp limits are rescaled to the snapshot length for every generator**, not only with
   unit commitment: they are given per hour, and PyPSA applies them per snapshot.
 
