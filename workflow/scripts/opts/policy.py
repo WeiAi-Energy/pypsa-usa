@@ -387,7 +387,12 @@ def add_RPS_constraints(n, config, snakemake=None):
     Returns
     -------
     None
+
+    Requirements apply to end-use sales, the load times ``1 - electricity.demand.distribution_loss``
+    (``add_demand`` grosses the end-use demand up to the busbar).
     """
+    distribution_loss = float(config["electricity"].get("demand", {}).get("distribution_loss", 0.0) or 0.0)
+
     # Get model horizon
     model_horizon = get_model_horizon(n.model)
 
@@ -428,7 +433,7 @@ def add_RPS_constraints(n, config, snakemake=None):
             .mul(n.snapshot_weightings.generators.loc[constraint_row.planning_horizon])
             .sum()
         )
-        region_rps_rhs = int(constraint_row.pct * region_demand)
+        region_rps_rhs = int(constraint_row.pct * region_demand * (1.0 - distribution_loss))
         portfolio_standards.loc[constraint_row.name, "rps_rhs"] = region_rps_rhs
 
     # Iterate through constraints and add RPS constraints to the model; a REC trading

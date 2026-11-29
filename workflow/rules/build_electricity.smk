@@ -967,6 +967,9 @@ rule add_demand:
         sectors=config["scenario"]["sector"],
         planning_horizons=config_provider("scenario", "planning_horizons"),
         snapshots=config_provider("snapshots"),
+        distribution_loss=config_provider(
+            "electricity", "demand", "distribution_loss", default=0.0
+        ),
     input:
         network=NETWORKS + "{interconnect}/elec_s{simpl}.nc",
         demand=demand_to_add,

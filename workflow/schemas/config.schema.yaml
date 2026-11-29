@@ -280,6 +280,7 @@ properties:
         properties:
           profile: {enum: [efs, eia, eer, servm]}
           bus_allocation: {enum: [population, breakthrough]}
+          distribution_loss: {type: number, minimum: 0, exclusiveMaximum: 1}
           scenario:
             type: object
             additionalProperties: false

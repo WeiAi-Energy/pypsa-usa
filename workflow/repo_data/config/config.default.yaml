@@ -219,6 +219,7 @@ electricity:
   demand:
     profile: eer                           # demand time series source; efs (EIA-EFS) | eia (historical actuals) | eer (EER scenarios) | servm (CPUC SERVM, California only)
     bus_allocation: population             # per-bus demand weight; population (2020 census counties) | breakthrough (legacy BE Pd)
+    distribution_loss: 0.05                # end-use demand is divided by (1 - loss) to the busbar (ReEDS distloss); state RPS/CES apply to load x (1 - loss). Set 0 with profile eia (EIA-930 demand already includes losses)
     scenario:                              # EFS/EER/SERVM scenario knobs (ignored if profile=eia)
       efs_case:  reference                 # reference | medium | high
       efs_speed: moderate                  # slow | moderate | rapid

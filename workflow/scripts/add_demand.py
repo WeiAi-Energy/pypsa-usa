@@ -41,6 +41,13 @@ def attach_demand(n: pypsa.Network, df: pd.DataFrame, carrier: str, suffix: str)
     )
 
 
+def to_busbar(df: pd.DataFrame, distribution_loss: float) -> pd.DataFrame:
+    """End-use electricity demand grossed up by the distribution losses to the transmission busbar."""
+    if not 0.0 <= distribution_loss < 1.0:
+        raise ValueError(f"electricity.demand.distribution_loss must be in [0, 1), got {distribution_loss}")
+    return df / (1.0 - distribution_loss)
+
+
 def parse_demand_file(demand_file: str, simpl: str) -> list[str]:
     """Splits a ``{sector}_{end_use}_s{simpl}.pkl`` demand file name into its parts."""
     return Path(demand_file).name.removesuffix(f"_s{simpl}.pkl").split("_")
@@ -67,15 +74,18 @@ if __name__ == "__main__":
     if isinstance(demand_files, str):
         demand_files = [demand_files]
 
+    # demand profiles are end-use; the network balances at the busbar
+    distribution_loss = float(snakemake.params.get("distribution_loss", 0.0) or 0.0)
+
     if sectors == "E" or sectors == "":  # electricity only
         assert len(demand_files) == 1
 
         suffix = ""
         carrier = "AC"
 
-        df = pd.read_csv(demand_files[0], index_col=0)
+        df = to_busbar(pd.read_csv(demand_files[0], index_col=0), distribution_loss)
         attach_demand(n, df, carrier, suffix)
-        logger.info("Electricity demand added to network")
+        logger.info(f"Electricity demand added to network (end-use / (1 - {distribution_loss:g}) distribution losses)")
 
     else:  # sector files
         for demand_file in demand_files:
@@ -101,6 +111,8 @@ if __name__ == "__main__":
             suffix = f"-{carrier}"
 
             df = pd.read_pickle(demand_file)
+            if sector.lower() != "transport" and end_use == SecCarriers.ELECTRICITY.name:
+                df = to_busbar(df, distribution_loss)
             attach_demand(n, df, carrier, suffix)
             logger.info(log_statement)
 
