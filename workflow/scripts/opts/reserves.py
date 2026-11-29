@@ -653,6 +653,8 @@ def store_ERM_duals(n):
     for constraint in erm_constraints:
         region_name = constraint[len(prefix) : -len(suffix)]
         region_buses = get_region_buses(n, [region_name]).index
-        dual = model.dual[constraint].to_pandas().reindex(n.snapshots).fillna(0.0)
+        # The constraint's own dual: model.dual joins every constraint's dual and fails
+        # when two constraints share a dimension name with different indexes.
+        dual = model.constraints[constraint].dual.to_pandas().reindex(n.snapshots).fillna(0.0)
         erm_price[region_buses] = erm_price[region_buses].add(dual, axis=0)
     n.buses_t["erm_price"] = erm_price
