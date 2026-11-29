@@ -343,7 +343,8 @@ def _collapse_portfolio_standards(n: pypsa.Network, planning_horizons: list[int]
     """
     expected_columns = ["region", "planning_horizon", "carrier", "pct"]
     dfs = [df[expected_columns].assign(policy=df["policy"] if "policy" in df else None) for df in args]
-    portfolio_standards = pd.concat(dfs)
+    # a fresh index: the rows of the inputs share labels, and rows are later addressed by label
+    portfolio_standards = pd.concat(dfs, ignore_index=True)
     portfolio_standards["policy"] = portfolio_standards["policy"].fillna("rps").astype(str)
 
     portfolio_standards = portfolio_standards[
