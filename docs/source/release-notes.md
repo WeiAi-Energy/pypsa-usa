@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- **`solver_options: gurobi-default` uses `ScaleFlag: 2`** (geometric scaling), which
+  needed about 10 % less barrier work than `ScaleFlag: 1` on the 3072-county test case.
+
 - **The final solve of the line iteration drops barrier round-off from fixed
   capacities** (`solving: options: capacity_tolerance`, 1e-3 MW): lines and HVDC links
   less than that above their minimum are fixed at it, and smaller uprates are zero,
