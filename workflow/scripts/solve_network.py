@@ -413,6 +413,9 @@ def solve_network(n, config, solving, opts="", **kwargs):
         False,
     )
     kwargs["assign_all_duals"] = cf_solving.get("assign_all_duals", False)
+    # the cost of existing capacity stays out of the LP (n.objective_constant): as a
+    # fixed variable it puts a bound of ~1e11 into the model
+    kwargs["include_objective_constant"] = False
 
     sns_portion = cf_solving.get("snapshot_portion", None)
     if sns_portion:
