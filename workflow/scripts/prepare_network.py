@@ -559,8 +559,10 @@ def attach_sssc(n, sssc, transport_model=False):
 
     Needs pypsa-bill, which models an SSSC as optional Line attributes: its compensation
     ``q_sssc`` (MVAr) shifts the line's angle in the voltage law by ``-q_sssc / s_nom``,
-    within ``|q_sssc| <= sssc_nom``. Every AC line with a positive ``s_nom`` gets an
-    extendable SSSC with no existing capacity, the annual cost ``capital_cost_sssc``
+    within ``|q_sssc| <= sssc_nom``. Every AC line with a positive ``s_nom``, except a
+    radial one (left after pruning lines that end at a bus of degree 1 in the AC line
+    graph until none is left: no loop, so the shift moves no flow), gets an extendable
+    SSSC with no existing capacity, the annual cost ``capital_cost_sssc``
     (capital recovery plus the FOM share ``fom_fraction`` of the overnight cost)
     and ``sssc_nom <= max_pu * s_nom``, where ``s_nom`` is the line's capacity (variable
     if the line is extendable). With several investment periods, solve_network applies
@@ -577,13 +579,21 @@ def attach_sssc(n, sssc, transport_model=False):
         return n
 
     ac_buses = n.buses.index[n.buses.carrier == "AC"]
-    eligible = (
-        (n.lines.carrier == "AC")
-        & n.lines.bus0.isin(ac_buses)
-        & n.lines.bus1.isin(ac_buses)
-        & (n.lines.s_nom > 0)
-        & np.isfinite(n.lines.s_nom)
-    )
+    ac = (n.lines.carrier == "AC") & n.lines.bus0.isin(ac_buses) & n.lines.bus1.isin(ac_buses)
+    # radial lines, found by pruning lines that end at a bus of degree 1 until none is
+    # left, are in no loop of the voltage law, so an SSSC's angle shift on them cannot
+    # change any flow
+    radial = pd.Series(False, index=n.lines.index)
+    while True:
+        kept = ac & ~radial
+        degree = pd.concat([n.lines.bus0[kept], n.lines.bus1[kept]]).value_counts()
+        leaf = kept & ((n.lines.bus0.map(degree) == 1) | (n.lines.bus1.map(degree) == 1))
+        if not leaf.any():
+            break
+        radial |= leaf
+    if radial.any():
+        logger.info(f"No SSSC on {radial.sum()} radial AC lines (outside every loop of the AC line graph).")
+    eligible = ac & ~radial & (n.lines.s_nom > 0) & np.isfinite(n.lines.s_nom)
     lines = n.lines.index[eligible]
     if lines.empty:
         logger.warning("lines: sssc is enabled but no AC line has a positive s_nom; no SSSC is added.")

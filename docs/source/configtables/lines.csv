@@ -19,7 +19,7 @@ dlr,,,"Investment in dynamic line rating on top of the static ratings. With ``en
 -- wacc_real,--,float,"Real discount rate for the annuity (default 0.036, as ``sssc``)."
 -- fom_fraction,--,float,"Fixed O&M per year as a share of capex (default 0.015, as ``sssc``)."
 sssc,,,"Static synchronous series compensators (SSSCs) on AC lines, built by the optimisation; needs pypsa-bill. An SSSC's series compensation ``q_sssc`` (MVAr) shifts its line's angle in the voltage law by ``-q_sssc / s_nom``. With several investment periods (perfect foresight) the SSSC capacity, its cost and ``max_pu`` apply per period; under myopic foresight each horizon keeps the SSSCs built before. Results in the line columns ``sssc_nom_opt``, ``sssc_nom_<period>_opt`` and the series ``q_sssc``."
--- enable,--,bool,"``true`` gives every AC line with a positive ``s_nom`` an extendable SSSC (default ``true``)."
+-- enable,--,bool,"``true`` gives every AC line with a positive ``s_nom`` an extendable SSSC, except a radial line: one left after repeatedly pruning lines that end at a bus no other AC line reaches (degree 1), so in no loop of the voltage law (default ``true``)."
 -- capex,$/kW,float,"Overnight SSSC cost per kW (kVAr) of rating (default 80)."
 -- lifetime,years,float,"SSSC lifetime for the annuity (default 20)."
 -- wacc_real,--,float,"Real discount rate for the annuity (default 0.036, as transmission lines)."

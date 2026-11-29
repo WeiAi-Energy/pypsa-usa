@@ -373,7 +373,7 @@ lines:
   # (perfect foresight) the SSSC capacity, its cost and max_pu apply per period; under
   # myopic foresight each horizon keeps the SSSCs built before.
   sssc:
-    enable: true                          # true = extendable SSSCs on all AC lines
+    enable: true                          # true = extendable SSSCs on AC lines (not on radial lines, which are in no loop)
     capex: 80                              # overnight cost, $/kW (= $/kVAr of SSSC rating)
     lifetime: 20                           # years, for the annuity
     wacc_real: 0.036                       # real discount rate, for the annuity (as transmission lines)

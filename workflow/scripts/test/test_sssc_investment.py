@@ -95,6 +95,18 @@ def test_attach_sssc():
     assert not n.lines.at["new", "sssc_nom_extendable"]
 
 
+def test_attach_sssc_skips_radial_lines():
+    n = triangle(120, 120)
+    # a radial chain c-d-e with a branch d-f, all in no loop
+    n.add("Bus", ["d", "e", "f"], carrier="AC")
+    for name, bus0, bus1 in [("cd", "c", "d"), ("de", "d", "e"), ("df", "d", "f")]:
+        n.add("Line", name, bus0=bus0, bus1=bus1, carrier="AC", x=X, s_nom=100)
+    attach_sssc(n, SSSC)
+
+    assert n.lines.loc[["ac", "ab", "bc"], "sssc_nom_extendable"].all()
+    assert not n.lines.loc[["cd", "de", "df"], "sssc_nom_extendable"].any()
+
+
 @pytest.mark.parametrize("sssc", [None, {**SSSC, "enable": False}])
 def test_attach_sssc_disabled(sssc):
     n = triangle(120, 120)
