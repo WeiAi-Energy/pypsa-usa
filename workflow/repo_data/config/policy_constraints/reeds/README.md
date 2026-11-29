@@ -13,19 +13,33 @@ The files are byte-identical to the upstream ones; the hash column is the git bl
 |------|------------|---------------|---------|
 | `rps_fraction.csv` | `inputs/state_policies/rps_fraction.csv` | `2b52adb0c0eddf7313a30e60fdc661959bac5ab6` | `RPS` opt (`rps_all` only) |
 | `ces_fraction.csv` | `inputs/state_policies/ces_fraction.csv` | `6945f79cb3ea661b4152af3ccc92359c02c69db3` | `RPS` opt (CES carriers) |
+| `rectable.csv` | `inputs/state_policies/rectable.csv` | `0b4f85f5909ea106a85a2751c30a83dcd24cc278` | `RPS` opt: REC trade (1 unbundled, 2 bundled only), row = buyer |
+| `hydrofrac_policy.csv` | `inputs/state_policies/hydrofrac_policy.csv` | `3c944a9de62162fa4305198d83a7bda64d2c17cf` | `RPS` opt: credited share of hydro |
+| `oosfrac.csv` | `inputs/state_policies/oosfrac.csv` | `3bb42ad943f0e53d651c1fccaa0377f0e2dd48c3` | `RPS` opt: out-of-state share limit |
+| `recstyle.csv` | `inputs/state_policies/recstyle.csv` | `bf52f37971295b01fc97d5b494ff3d24c984d63a` | `RPS` opt: busbar-sales states |
+| `unbundled_limit_rps.csv` | `inputs/state_policies/unbundled_limit_rps.csv` | `a96b676adbad86fd006479eceb34e688e950f4d3` | `RPS` opt: unbundled share limit (RPS) |
+| `unbundled_limit_ces.csv` | `inputs/state_policies/unbundled_limit_ces.csv` | `df8b2d04b09a719ba3b523ee72dfca1f08907f59` | `RPS` opt: unbundled share limit (CES) |
+| `techs_banned_rps.csv` | `inputs/state_policies/techs_banned_rps.csv` | `b314dcd472893e1c7c7d24563c1a5b072a047502` | `RPS` opt: techs not eligible per state (RPS) |
+| `techs_banned_ces.csv` | `inputs/state_policies/techs_banned_ces.csv` | `2f32d310ac0a8cb74a2b2f1244100aabd81329a0` | `RPS` opt: techs not eligible per state (CES) |
+| `techs_banned_imports_rps.csv` | `inputs/state_policies/techs_banned_imports_rps.csv` | `364d6d8e95284a65f11b8653b2b702210fbfc758` | `RPS` opt: techs whose RPS credits a state may not import |
 | `storage_mandates.csv` | `inputs/state_policies/storage_mandates.csv` | `9f139c60449f2a499ffcf4e1f4f3c6aa55989337` | TCT `reeds_storage_mandate` rows |
 | `offshore_req_default.csv` | `inputs/state_policies/offshore_req_default.csv` | `f942c546351d95921f79c3fae4ed4587edf7924a` | TCT `reeds_offshore_wind_mandate` rows |
 | — | `inputs/state_policies/techs_banned.yaml` | `2241bfe1e22cd5566224bcc0a47252fe5179f0f6` | TCT `reeds_nuclear_no_build` rows (not copied) |
 
-`ReEDS_Constraints/state_policies/` holds the same four files with the same hashes; the
-workflow reads the copies in this directory.
+`ReEDS_Constraints/state_policies/` holds the same four files with the same hashes (its copies
+of the REC tables are older); the workflow reads the copies in this directory.
+
+The REC tables are applied by `opts.state_rec`, which follows ReEDS `eq_REC_*` (module
+docstring: formulation, departures from ReEDS). ReEDS tech names in the `techs_banned_*` tables
+map to model carriers by `opts.state_rec.CARRIER_REEDS_TECHS`; model `hydro` is the existing fleet
+(`hydED`/`hydEND`).
 
 ## Formats
 
 - `rps_fraction.csv`: long, `t,st,rps_all,rps_solar,rps_wind`. Only `rps_all` is applied; the
   solar/wind carve-outs are ignored, as in the ReEDS default (`GSw_StateRPS_Carveouts = 0`). The
   `voluntary` pseudo-state is dropped because it matches no `reeds_state`.
-- `ces_fraction.csv`: long, `*t,st,Value`. `opts.policy._process_reeds_data` reads only the long
+- `ces_fraction.csv`: long, `*t,st,Value`. `opts.state_rec.read_reeds_fraction` reads only the long
   layout; the wide layout (one column per year) shipped before this update raises an error.
 - `storage_mandates.csv`: long, `*st,t,MW` (cumulative MW).
 - `offshore_req_default.csv`: wide, one column per year (cumulative MW). This is the ReEDS default

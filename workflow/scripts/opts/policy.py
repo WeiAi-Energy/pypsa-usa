@@ -11,30 +11,18 @@ from opts._helpers import (
     get_model_horizon,
     get_region_buses,
 )
+from opts.state_rec import (
+    CES_CARRIERS,
+    INPUT_KEYS,
+    RPS_CARRIERS,
+    add_state_rec_constraints,
+    read_rec_inputs,
+    read_reeds_fraction,
+)
 
 logger = logging.getLogger(__name__)
 
-RPS_CARRIERS = [
-    "onwind",
-    "offwind",
-    "offwind_floating",
-    "solar",
-    "hydro",
-    "geothermal",
-    "biomass",
-    "biomass-95CCS",
-    "EGS",
-]
-CES_CARRIERS = [
-    *RPS_CARRIERS,
-    "nuclear",
-    "SMR",
-    "hydrogen_ct",
-    "CCGT-95CCS",
-    "CCGT-97CCS",
-    "coal-95CCS",
-    "coal-99CCS",
-]
+__all__ = ["CES_CARRIERS", "RPS_CARRIERS"]
 
 
 def add_technology_capacity_target_constraints(n, config):
@@ -311,21 +299,7 @@ def _process_reeds_data(filepath, carriers, value_col):
     the solar and wind carve-outs are ignored, as in the ReEDS default
     (``GSw_StateRPS_Carveouts = 0``).
     """
-    reeds = pd.read_csv(filepath)
-    # ReEDS marks the first index column of a GAMS table with a leading '*'
-    reeds.columns = reeds.columns.str.lstrip("*")
-
-    fraction_cols = [col for col in ("rps_all", "Value") if col in reeds.columns]
-    if not {"t", "st"} <= set(reeds.columns) or len(fraction_cols) != 1:
-        raise ValueError(
-            f"{filepath}: expected a long-format ReEDS table with columns 't', 'st' and one of "
-            f"'rps_all' or 'Value', found {list(reeds.columns)}",
-        )
-
-    reeds = reeds.rename(
-        columns={"st": "region", "t": "planning_horizon", fraction_cols[0]: value_col},
-    )
-    reeds["planning_horizon"] = reeds["planning_horizon"].astype(int)
+    reeds = read_reeds_fraction(filepath).rename(columns={"pct": value_col})
     reeds["carrier"] = [", ".join(carriers)] * len(reeds)
 
     # Ensure the final dataframe has consistent columns
@@ -365,15 +339,15 @@ def _collapse_portfolio_standards(n: pypsa.Network, planning_horizons: list[int]
 
 def add_RPS_constraints(n, config, snakemake=None):
     """
-    Add Renewable Portfolio Standards (RPS) constraints to the network.
+    Add the state RPS and CES and the custom portfolio standards to the model.
 
-    This function enforces constraints on the percentage of electricity generation
-    from renewable energy sources for specific regions and planning horizons.
-    It reads the necessary data from configuration files and the network.
+    - The ReEDS state RPS/CES (``rps_fraction.csv``, ``ces_fraction.csv``) are enforced per state
+      with REC trading between states as in ReEDS (``opts.state_rec``).
+    - The rows of ``electricity: portfolio_standards`` are pooled per REC trading zone: the
+      eligible generation of the zone covers the sum of its regions' requirements.
 
-    The differenct between electrical and sector implementation is:
-    - Electrical applies RPS against exogenously defined demand
-    - Sector applies RPS against endogenously solved power sector generation
+    Requirements apply to end-use sales, the load times ``1 - electricity.demand.distribution_loss``
+    (``add_demand`` grosses the end-use demand up to the busbar).
 
     Parameters
     ----------
@@ -382,43 +356,21 @@ def add_RPS_constraints(n, config, snakemake=None):
     config : dict
         A dictionary containing configuration settings and file paths.
     snakemake: object, optional
-        Snakemake object containing inputs and parameters
-
-    Returns
-    -------
-    None
-
-    Requirements apply to end-use sales, the load times ``1 - electricity.demand.distribution_loss``
-    (``add_demand`` grosses the end-use demand up to the busbar).
+        Snakemake object containing the inputs (``opts.state_rec.INPUT_KEYS``)
     """
     distribution_loss = float(config["electricity"].get("demand", {}).get("distribution_loss", 0.0) or 0.0)
 
-    # Get model horizon
-    model_horizon = get_model_horizon(n.model)
+    paths = {key: getattr(snakemake.input, name, None) for key, name in INPUT_KEYS.items()}
+    add_state_rec_constraints(n, read_rec_inputs(paths), distribution_loss=distribution_loss)
 
-    # Read portfolio standards data
     portfolio_standards = pd.read_csv(config["electricity"]["portfolio_standards"])
+    portfolio_standards = _collapse_portfolio_standards(n, list(n.investment_periods), portfolio_standards)
+    _add_pooled_portfolio_standards(n, portfolio_standards, distribution_loss)
 
-    # Process RPS and CES REEDS data
-    rps_reeds = _process_reeds_data(
-        snakemake.input.rps_reeds,
-        RPS_CARRIERS,
-        value_col="pct",
-    ).assign(policy="rps")
-    ces_reeds = _process_reeds_data(
-        snakemake.input.ces_reeds,
-        CES_CARRIERS,
-        value_col="pct",
-    ).assign(policy="ces")
 
-    # Concatenate all portfolio standards
-    portfolio_standards = _collapse_portfolio_standards(
-        n,
-        list(n.investment_periods),
-        portfolio_standards,
-        rps_reeds,
-        ces_reeds,
-    )
+def _add_pooled_portfolio_standards(n, portfolio_standards: pd.DataFrame, distribution_loss: float = 0.0):
+    """One constraint per REC trading zone, year, policy and carrier set: eligible generation >= requirement."""
+    model_horizon = get_model_horizon(n.model)
 
     for _, constraint_row in portfolio_standards.iterrows():
         region_list = [region.strip() for region in constraint_row.region.split(",")]

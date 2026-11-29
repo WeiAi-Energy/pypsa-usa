@@ -9,6 +9,15 @@ rule solve_network_validation:
         safer_reeds="repo_data/config/policy_constraints/reeds/prm_annual.csv",
         rps_reeds="repo_data/config/policy_constraints/reeds/rps_fraction.csv",
         ces_reeds="repo_data/config/policy_constraints/reeds/ces_fraction.csv",
+        rec_trade="repo_data/config/policy_constraints/reeds/rectable.csv",
+        rec_hydrofrac="repo_data/config/policy_constraints/reeds/hydrofrac_policy.csv",
+        rec_oosfrac="repo_data/config/policy_constraints/reeds/oosfrac.csv",
+        rec_style="repo_data/config/policy_constraints/reeds/recstyle.csv",
+        rec_unbundled_rps="repo_data/config/policy_constraints/reeds/unbundled_limit_rps.csv",
+        rec_unbundled_ces="repo_data/config/policy_constraints/reeds/unbundled_limit_ces.csv",
+        rec_banned_rps="repo_data/config/policy_constraints/reeds/techs_banned_rps.csv",
+        rec_banned_ces="repo_data/config/policy_constraints/reeds/techs_banned_ces.csv",
+        rec_banned_imports_rps="repo_data/config/policy_constraints/reeds/techs_banned_imports_rps.csv",
         interface_limits=config["electricity"]["transmission_interface_limits"],
     output:
         network=RESULTS
