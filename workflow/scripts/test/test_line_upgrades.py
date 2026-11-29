@@ -167,6 +167,19 @@ def test_shares_do_not_decrease_over_periods():
     assert n.lines.at["ac", "reconductored_2030_opt"] <= n.lines.at["ac", "reconductored_opt"] + 1e-6
 
 
+def test_s_nom_max_caps_new_build_not_the_uprate():
+    """s_nom_max bounds s0 + N = S - R; the uprate of reconductoring comes on top of it."""
+    n = triangle(loads={2030: 160.0})
+    n.lines.loc["ac", "s_nom_max"] = 110.0  # 10 MW of new build
+    solve(n, reconductor=True, dlr=False, data={"reconductor_cost": 1e4})  # 100/MW, new build 50/MW
+    lines = n.lines
+    assert lines.at["ac", "s_nom_max"] == pytest.approx(210.0)
+    added = lines.at["ac", "s_nom_opt"] - 100.0
+    uprate = lines.at["ac", "s_nom_uprate_opt"]
+    assert added - uprate == pytest.approx(10.0, abs=1e-6)  # new build at its cap
+    assert uprate > 1.0  # the dearer reconductoring adds what new build cannot
+
+
 def test_new_build_priced_at_v_new_and_cost_limits_rescaled():
     n = triangle()
     n.add("GlobalConstraint", "lc", type="transmission_expansion_cost_limit", sense="<=", constant=1.1 * 100.0 * 50.0)

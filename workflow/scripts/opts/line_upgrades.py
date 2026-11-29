@@ -28,10 +28,10 @@ and ``rho + d_o`` (the share still untouched, inverted) do not decrease, nor doe
 Costs, per period and as PyPSA weights investment: ``reconductor_cost * rho`` and
 ``dlr_cost * (d_o + d_r)`` per class, ``dlr_new_cost * e`` per line, less the
 ``capital_cost * R`` PyPSA charges for the uprate as part of ``s_nom``. Neither the
-uprate nor DLR counts against ``lv``/``lc`` limits (pypsa-bill). New build is a parallel
-circuit at ``v_new``: its impedance factor, and with ``lines.voltage_factor`` its
-``capital_cost`` (``new_build_cost_factor``), are those of that voltage rather than of the
-line's voltage mix.
+uprate nor DLR counts against ``lv``/``lc`` limits (pypsa-bill) or ``s_nom_max``, which
+caps ``s0 + N``. New build is a parallel circuit at ``v_new``: its impedance factor, and
+with ``lines.voltage_factor`` its ``capital_cost`` (``new_build_cost_factor``), are those
+of that voltage rather than of the line's voltage mix.
 
 In the final solve of the iterative expansion the lines are fixed: the uprate per period
 is held at the last iterate (``s_nom_uprate_opt``), the classes it is spread over and the
@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "LineUpgrade"  # not "Line-...": PyPSA maps Line-<attr> variables onto n.lines
 BASE_COLUMN = "s_nom_upgrade_base"
+# s_nom_max as configured: the cap on s0 + N, with the uprate allowed on top
+NEW_BUILD_MAX_COLUMN = "s_nom_new_build_max"
 # capital_cost before attach_line_upgrades priced new build at v_new: the cost of the line's voltage mix
 MIX_COST_COLUMN = "capital_cost_voltage_mix"
 COST_LIMIT_TYPES = ["transmission_expansion_cost_limit", "transmission_expansion_cost_limit_per_period"]
@@ -156,6 +158,11 @@ def attach_line_upgrades(
     if reconductor:
         uprate = data.uprate.sum("slot").to_pandas().reindex(lines.index).fillna(0.0)
         n.lines["s_nom_uprate_max"] = uprate.where(lines.s_nom_extendable, 0.0)
+        # s_nom_max caps the existing capacity plus new build, s0 + N = S - R
+        # (add_line_upgrade_constraints); the uprate may come on top of it
+        if NEW_BUILD_MAX_COLUMN not in lines:
+            n.lines[NEW_BUILD_MAX_COLUMN] = lines.s_nom_max.astype(float)
+            n.lines["s_nom_max"] = lines.s_nom_max + n.lines.s_nom_uprate_max
     n.line_upgrades = data
     logger.info(
         f"Line upgrades on {len(data.names)} lines ({int(data.valid.sum())} voltage classes): reconductoring "
@@ -329,9 +336,34 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
                     )
                 m.add_constraints(lhs, "<=", _da(rhs.clip(lower=0.0)), name=f"{PREFIX}-e-new_build-fixed-{label}")
 
+    _add_new_build_max(n)
     _add_monotonicity(n, variables, period_index)
     _add_flow_terms(n, data, variables, names, periods, period_index, snapshots)
     _add_costs(n, data, variables, names, periods, period_index, reconductorable)
+
+
+def _add_new_build_max(n: pypsa.Network) -> None:
+    """``S - R <= s_nom_max`` as configured: the corridor cap binds new build, not the uprate.
+
+    Bounds the last (or only) period; pypsa-bill keeps the new build ``S_p - R_p`` from
+    decreasing over the periods, so the earlier ones stay within it as well.
+    """
+    m = n.model
+    lines = n.lines
+    uprate = f"Line-{UPRATE}"
+    if NEW_BUILD_MAX_COLUMN not in lines or uprate not in m.variables:
+        return
+    names = pd.Index(m[uprate].indexes["name"])
+    cap = lines[NEW_BUILD_MAX_COLUMN].reindex(names).astype(float)
+    names = names[np.isfinite(cap.to_numpy())]
+    if names.empty:
+        return
+    m.add_constraints(
+        m["Line-s_nom"].sel(name=names) - m[uprate].sel(name=names),
+        "<=",
+        _da(cap[names]),
+        name=f"{PREFIX}-new_build-max",
+    )
 
 
 def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index) -> None:
