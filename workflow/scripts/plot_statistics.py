@@ -275,7 +275,8 @@ def plot_global_constraint_shadow_prices(
     **wildcards,
 ) -> None:
     """Plots shadow prices on global constraints."""
-    shadow_prices = n.global_constraints.mu.round(3).reset_index()
+    # the index is "name" in PyPSA 1.x ("GlobalConstraint" before)
+    shadow_prices = n.global_constraints.mu.round(3).rename_axis("GlobalConstraint").reset_index()
 
     # plot data
     fig, ax = plt.subplots(figsize=(10, 10))
