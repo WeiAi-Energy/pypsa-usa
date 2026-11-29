@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pypsa
 import pytest
+import xarray as xr
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -271,6 +272,47 @@ def test_upgrades_off_still_set_new_build_impedance_and_cost():
     assert n.lines.at["ac", "capital_cost"] == pytest.approx(25.0)
     assert getattr(n, "line_upgrades", None) is None
     assert n.lines.s_nom_uprate_max.fillna(0.0).eq(0.0).all()
+
+
+def test_next_myopic_horizon_keeps_the_new_build():
+    """A later horizon cannot turn new circuits already built into (credited) reconductoring."""
+    n = triangle(loads={2030: 160.0})
+    # reconductoring dearer than new build (100 vs 50 per MW): the first horizon builds new circuits
+    solve(n, reconductor=True, dlr=False, data={"reconductor_cost": 1e4})
+    lines = n.lines
+    built = lines.at["ac", "s_nom_opt"] - 100.0 - lines.at["ac", "s_nom_uprate_opt"]
+    assert built > 10.0
+    assert n.line_upgrade_state["new_build"]["ac"] == pytest.approx(built)
+
+    def next_horizon(network):
+        network.lines.loc["ac", "s_nom_min"] = network.lines.at["ac", "s_nom_opt"]
+        data = network.line_upgrades
+        data.reconductor_cost = xr.full_like(data.reconductor_cost, 1.0)  # reconductoring now far cheaper
+        network.optimize(multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER)
+        return network.lines.at["ac", "s_nom_opt"] - 100.0 - network.lines.at["ac", "s_nom_uprate_opt"]
+
+    n.model.solver_model = None
+    unguarded = n.copy()
+    unguarded.line_upgrades, unguarded.config = n.line_upgrades, n.config
+    unguarded.line_upgrade_state = {k: v for k, v in n.line_upgrade_state.items() if k != "new_build"}
+    assert next_horizon(unguarded) < built - 10.0  # what the bound prevents
+    assert next_horizon(n) == pytest.approx(built, abs=2e-3)  # held at its floor (less the 1e-3 MW tolerance)
+    assert f"{PREFIX}-new_build-previous_horizon" in n.model.constraints
+
+
+def test_objective_correction_of_a_later_horizon_skips_earlier_uprate():
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    classes, per_line, hourly = upgrade_data(n, dlr_cost=1e9)
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
+    n.optimize.optimize_transmission_expansion_iteratively(
+        max_iterations=2, multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER
+    )
+    uprate = n.lines.at["ac", "s_nom_uprate_opt"]
+    assert uprate > 5.0
+    # s_nom_min of a later horizon holds 5 MW of uprate built before; pypsa-bill did not charge it
+    n.line_upgrade_state = {"uprate": pd.Series({"ac": 5.0})}
+    assert correct_iterated_objective(n) == pytest.approx(-50.0 * (uprate - 5.0), rel=1e-6)
 
 
 def test_line_gap_of_new_build_takes_the_gap_tolerance():

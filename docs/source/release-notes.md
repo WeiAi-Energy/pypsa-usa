@@ -70,7 +70,17 @@
   PyPSA's statistics, each row gives the annual cost, its undiscounted total over the
   period and its discounted value with the objective's period weighting
   (`social_discount_rate`, discounted to the first period); the `in_objective` rows sum to
-  the objective of a perfect-foresight solve.
+  the objective of a perfect-foresight solve. Under myopic foresight the generators and
+  storage of each horizon are kept in `p_nom_<period>_opt` / `e_nom_<period>_opt`.
+
+- **Myopic foresight keeps the transmission built in earlier horizons**: SSSCs keep their
+  capacity (they restarted from zero), AC/DC transmission links stay extendable from what
+  was built instead of freezing after the first horizon, and a later horizon cannot turn
+  new circuits already built into reconductoring. Each horizon's reconductoring, DLR and
+  SSSCs are written to the `<attr>_<period>_opt` line columns the summary reads, the
+  `s_nom_min`/`p_nom_min`/`sssc_nom_min` the loop raises are restored after the last
+  horizon (the summary reported no AC or HVDC expansion), and the objective of a later
+  horizon no longer credits the reconductoring built before.
 
 - **Temperature-dependent thermal derate replaces the EIA-860 seasonal derate**
   ([#850](https://github.com/PyPSA/pypsa-usa/issues/850)). Thermal units get

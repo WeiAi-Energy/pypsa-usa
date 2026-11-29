@@ -325,6 +325,12 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs):
         raise RuntimeError("Solving status 'infeasible'")
 
 
+# Lower bounds the myopic loop raises to what earlier horizons built (see
+# carry_transmission_forward); restored after the last horizon, so that downstream they
+# keep meaning "before expansion"
+CARRIED_MINIMA = {"Line": ["s_nom_min", "sssc_nom_min"], "Link": ["p_nom_min"]}
+
+
 def _stash_original_nominal(n: pypsa.Network) -> None:
     """Snapshot the pre-solve p_nom / e_nom into `*_initial` once, on first call.
 
@@ -332,34 +338,100 @@ def _stash_original_nominal(n: pypsa.Network) -> None:
     myopic freeze loop overwrites p_nom with p_nom_opt between horizons, which
     erases the original baseline. Stashing it lets us restore it after the
     final horizon so downstream tools can recover (p_nom_opt - p_nom_initial)
-    as "what was actually built across all horizons".
+    as "what was actually built across all horizons". The transmission minima of
+    CARRIED_MINIMA are stashed likewise.
     """
     for c in (n.components[name] for name in ["Generator", "Link", "StorageUnit", "Store"]):
         attr = "e_nom" if c.name == "Store" else "p_nom"
         col = f"{attr}_initial"
         if col not in c.static.columns:
             c.static[col] = c.static[attr]
+    for name, attrs in CARRIED_MINIMA.items():
+        static = n.components[name].static
+        for attr in attrs:
+            if attr in static.columns and f"{attr}_initial" not in static.columns:
+                static[f"{attr}_initial"] = static[attr]
 
 
 def _restore_original_nominal(n: pypsa.Network) -> None:
-    """Restore stashed pre-solve p_nom / e_nom so statistics see original baseline."""
+    """Restore stashed pre-solve p_nom / e_nom (and transmission minima) so statistics see original baseline."""
     for c in (n.components[name] for name in ["Generator", "Link", "StorageUnit", "Store"]):
         attr = "e_nom" if c.name == "Store" else "p_nom"
         col = f"{attr}_initial"
         if col in c.static.columns:
             c.static[attr] = c.static[col]
+    for name, attrs in CARRIED_MINIMA.items():
+        static = n.components[name].static
+        for attr in attrs:
+            col = f"{attr}_initial"
+            if col in static.columns:
+                static[attr] = static[col]
+                static.drop(columns=col, inplace=True)
+
+
+def _carried_links(n: pypsa.Network) -> pd.Index:
+    """Transmission links that grow from horizon to horizon like lines (``p_nom_staged``, see mark_staged_transmission)."""
+    links = n.links
+    if links.empty or "p_nom_staged" not in links:
+        return pd.Index([])
+    return links.index[links.p_nom_staged.fillna(False).astype(bool).to_numpy()]
+
+
+def carry_transmission_forward(n: pypsa.Network) -> None:
+    """
+    Keep what a myopic horizon built in AC lines, SSSCs and transmission links for the next.
+
+    They stay extendable, with their minimum raised to the capacity built so far, so that
+    their capacity never decreases from one horizon to the next while it can still grow.
+    Transmission links are left out of freeze_prior_periods for that reason.
+    """
+    lines = n.lines
+    ext = lines.s_nom_extendable.astype(bool)
+    lines.loc[ext, "s_nom_min"] = lines.loc[ext, ["s_nom_min", "s_nom_opt"]].max(axis=1)
+    if "sssc_nom_extendable" in lines and "sssc_nom_opt" in lines:
+        sssc = lines.sssc_nom_extendable.fillna(False).astype(bool)
+        built = lines.loc[sssc, "sssc_nom_opt"].astype(float).fillna(0.0)
+        lines.loc[sssc, "sssc_nom_min"] = np.maximum(lines.loc[sssc, "sssc_nom_min"].astype(float), built)
+    links = _carried_links(n)
+    links = links[n.links.loc[links, "p_nom_extendable"].astype(bool).to_numpy()]
+    n.links.loc[links, "p_nom_min"] = n.links.loc[links, ["p_nom_min", "p_nom_opt"]].max(axis=1)
+
+
+def store_myopic_period_columns(n: pypsa.Network, period: int) -> None:
+    """
+    Copy the solved line upgrades and SSSCs of a myopic horizon to the columns of its period.
+
+    A perfect-foresight solve writes ``<attr>_<period>_opt`` for its earlier periods; a myopic
+    horizon solves one period and writes ``<attr>_opt``, which the next horizon overwrites.
+    The summary reads each period from these columns. Generators and storage get theirs as
+    well (``p_nom_<period>_opt``, ``e_nom_<period>_opt``): existing plants may retire from one
+    horizon to the next.
+    """
+    lines = n.lines
+    active = n.components["Line"].get_active_assets(investment_period=period).reindex(lines.index, fill_value=False)
+    for attr in ("s_nom_uprate", "reconductored", "reconductor_cost", "dlr_capacity", "dlr_cost", "sssc_nom"):
+        if f"{attr}_opt" in lines:
+            lines[f"{attr}_{period}_opt"] = lines[f"{attr}_opt"].where(active, 0.0)
+    for name, attr in (("Generator", "p_nom"), ("StorageUnit", "p_nom"), ("Store", "e_nom")):
+        c = n.components[name]
+        if c.static.empty or f"{attr}_opt" not in c.static:
+            continue
+        on = c.get_active_assets(investment_period=period).reindex(c.static.index, fill_value=False)
+        c.static[f"{attr}_{period}_opt"] = c.static[f"{attr}_opt"].where(on, 0.0)
 
 
 def freeze_prior_periods(n: pypsa.Network, prior_period: int):
     renewable_carriers = set(n.config["electricity"].get("renewable_carriers", []))
     economic = n.config["electricity"].get("retirement", "technical") == "economic"
+    carried = _carried_links(n)
     for c in (n.components[name] for name in ["Generator", "Link", "StorageUnit", "Store"]):
         # empty components carry an int64 index under pypsa v1, which breaks .str
         if c.static.empty:
             continue
         attr = "e_nom" if c.name == "Store" else "p_nom"
 
-        prior = c.static.build_year <= prior_period
+        # transmission links keep expanding like lines (carry_transmission_forward)
+        prior = (c.static.build_year <= prior_period) & ~c.static.index.isin(carried)
         # Only assets explicitly tagged "existing" in their name (split out by
         # split_retirement_gens in add_extra_components.py) AND not on a renewable
         # carrier are eligible for economic retirement, and only with
@@ -457,12 +529,12 @@ def solve_network(n, config, solving, opts="", **kwargs):
 
                 run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs)
                 store_period_transmission_capacity(n, [planning_horizon])
-                # the next horizon starts from the reconductoring and DLR built so far
+                # the next horizon starts from the reconductoring, DLR and new build so far
                 store_line_upgrades(n)
-                # lines are not frozen between horizons; keep what is built, so that their
-                # capacity does not decrease from one horizon to the next
-                ext = n.lines.s_nom_extendable
-                n.lines.loc[ext, "s_nom_min"] = n.lines.loc[ext, ["s_nom_min", "s_nom_opt"]].max(axis=1)
+                store_myopic_period_columns(n, planning_horizon)
+                # lines, SSSCs and transmission links are not frozen between horizons; keep
+                # what is built, so that their capacity does not decrease
+                carry_transmission_forward(n)
 
                 logger.info(f"Preparing brownfield from {planning_horizon}")
                 freeze_prior_periods(n, planning_horizon)

@@ -354,7 +354,8 @@ lines:
   # Static synchronous series compensators (needs pypsa-bill): every AC line may get an
   # SSSC, built by the optimisation, whose series compensation shifts the line's angle in
   # the voltage law and so steers flows around loops. With several investment periods
-  # (perfect foresight) the SSSC capacity, its cost and max_pu apply per period.
+  # (perfect foresight) the SSSC capacity, its cost and max_pu apply per period; under
+  # myopic foresight each horizon keeps the SSSCs built before.
   sssc:
     enable: true                          # true = extendable SSSCs on all AC lines
     capex: 80                              # overnight cost, $/kW (= $/kVAr of SSSC rating)

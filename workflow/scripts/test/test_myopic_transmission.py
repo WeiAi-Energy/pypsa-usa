@@ -1,0 +1,113 @@
+"""Transmission under myopic foresight: what one horizon builds, the next keeps and can extend."""
+
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import pypsa
+import pytest
+import solve_network as sn_module
+from prepare_network import attach_sssc
+from summary import transmission_investment
+from test_sssc_investment import SSSC, triangle
+
+pytestmark = pytest.mark.skipif(
+    "sssc_nom_extendable" not in pypsa.Network().lines.columns,
+    reason="needs pypsa-bill (SSSC line attributes)",
+)
+
+PERIODS = [2030, 2040]
+
+
+def solve_myopic(n):
+    config = {"electricity": {}, "model_topology": {}, "solving": {"options": {}}, "lines": {"N1_derate": 1.0}}
+    solving = {
+        "solver": {"name": "highs", "options": None},
+        "solver_options": {},
+        "options": {"skip_iterations": True},
+    }
+    n.generators["land_region"] = ""  # as add_electricity leaves it: no land-use limit
+    mock = MagicMock()
+    mock.params.foresight = "myopic"
+    with patch.object(sn_module, "snakemake", mock, create=True):
+        return sn_module.solve_network(n, config=config, solving=solving, opts=[])
+
+
+def add_dc_pair(n, p_nom=10.0, capital_cost=1.0):
+    n.add("Carrier", "DC")
+    for suffix, bus0, bus1 in (("fwd", "a", "c"), ("rev", "c", "a")):
+        n.add(
+            "Link",
+            f"dc_{suffix}",
+            bus0=bus0,
+            bus1=bus1,
+            carrier="DC",
+            p_nom=p_nom,
+            p_nom_min=p_nom,
+            p_nom_extendable=True,
+            capital_cost=capital_cost,
+            build_year=PERIODS[0],
+            lifetime=100,
+        )
+
+
+def test_sssc_built_in_one_horizon_stays_in_the_next():
+    """The 2030 load needs SSSCs, the lower 2040 load does not: they are kept, not rebuilt from zero."""
+    n = triangle(180, 90)
+    attach_sssc(n, SSSC)
+    n.lines["capital_cost_sssc"] = 1e-3
+    solve_myopic(n)
+    lines = n.lines
+    built_2030 = lines.sssc_nom_2030_opt
+    assert built_2030.sum() > 1.0
+    assert (lines.sssc_nom_2040_opt >= built_2030 - 1e-6).all()
+    assert (lines.sssc_nom_opt >= built_2030 - 1e-6).all()
+    # the floor the loop raised is restored: no SSSC existed before the run
+    assert lines.sssc_nom_min.to_numpy() == pytest.approx(0.0)
+    assert "sssc_nom_min_initial" not in lines
+
+
+def test_transmission_links_expand_after_the_first_horizon():
+    """A DC link with build_year 2030 is not frozen after 2030: the 2040 load builds more of it."""
+    n = triangle(100, 400)
+    add_dc_pair(n)
+    solve_myopic(n)
+    links = n.links
+    assert links.at["dc_fwd", "p_nom_2040_opt"] > links.at["dc_fwd", "p_nom_2030_opt"] + 100.0
+    # the pair expands together, and the 2030 capacity is kept
+    assert links.at["dc_rev", "p_nom_opt"] == pytest.approx(links.at["dc_fwd", "p_nom_opt"], rel=1e-6)
+    assert links.at["dc_fwd", "p_nom_2040_opt"] >= links.at["dc_fwd", "p_nom_2030_opt"] - 1e-6
+    # before expansion, as the summary reads it
+    assert links.loc[["dc_fwd", "dc_rev"], "p_nom_min"].to_numpy() == pytest.approx(10.0)
+    assert links.loc[["dc_fwd", "dc_rev"], "p_nom"].to_numpy() == pytest.approx(10.0)
+    assert links.loc[["dc_fwd", "dc_rev"], "p_nom_extendable"].all()
+    table = transmission_investment(n)
+    built = 2 * (links.at["dc_fwd", "p_nom_2040_opt"] - 10.0)
+    assert table.at["HVDC new build [MW]", 2040] == pytest.approx(built, rel=1e-6)
+
+
+def test_links_other_than_transmission_are_still_frozen():
+    n = triangle(100, 100)
+    add_dc_pair(n)
+    n.add("Carrier", "battery charger")
+    n.add("Link", "charger", bus0="a", bus1="b", carrier="battery charger", p_nom_extendable=True, build_year=2030)
+    n.config = {"electricity": {}}
+    sn_module.mark_staged_transmission(n)
+    n.links["p_nom_opt"] = [30.0, 30.0, 5.0]
+    sn_module.carry_transmission_forward(n)
+    sn_module.freeze_prior_periods(n, 2030)
+    links = n.links
+    assert links.loc[["dc_fwd", "dc_rev"], "p_nom_extendable"].all()
+    assert links.loc[["dc_fwd", "dc_rev"], "p_nom_min"].to_numpy() == pytest.approx(30.0)
+    assert not links.at["charger", "p_nom_extendable"]
+    assert links.at["charger", "p_nom"] == pytest.approx(5.0)
+
+
+def test_myopic_period_columns_of_line_upgrades():
+    n = triangle(100, 100)
+    n.lines["reconductored_opt"] = [1.0, 2.0, 3.0]
+    n.lines["sssc_nom_opt"] = 4.0
+    sn_module.store_myopic_period_columns(n, 2030)
+    assert n.lines.reconductored_2030_opt.tolist() == [1.0, 2.0, 3.0]
+    assert (n.lines.sssc_nom_2030_opt == 4.0).all()
+    assert "dlr_capacity_2030_opt" not in n.lines
+    pd.testing.assert_series_equal(n.lines.reconductored_opt, n.lines.reconductored_2030_opt, check_names=False)

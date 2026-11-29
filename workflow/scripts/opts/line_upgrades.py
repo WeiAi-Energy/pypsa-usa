@@ -71,6 +71,9 @@ DIM = "upgrade_period"
 # relative DLR gains below this are set to zero: physically negligible, and in the flow
 # limits they would give coefficients down to ~1e-5
 GAP_TOLERANCE = 1e-3
+# MW of slack on the new build carried from the last myopic horizon: the solver's
+# tolerance on the capacities it is computed from
+NEW_BUILD_TOLERANCE = 1e-3
 
 
 class LineUpgrades:
@@ -393,6 +396,7 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
                 m.add_constraints(lhs, "<=", _da(rhs.clip(lower=0.0)), name=f"{PREFIX}-e-new_build-fixed-{label}")
 
     _add_new_build_max(n)
+    _add_previous_new_build(n)
     _add_monotonicity(n, variables, period_index)
     _add_flow_terms(n, data, variables, names, periods, period_index, snapshots)
     _add_costs(n, data, variables, names, periods, period_index, reconductorable)
@@ -419,6 +423,36 @@ def _add_new_build_max(n: pypsa.Network) -> None:
         "<=",
         _da(cap[names]),
         name=f"{PREFIX}-new_build-max",
+    )
+
+
+def _add_previous_new_build(n: pypsa.Network) -> None:
+    """``S - R >= s0 + N_prev``: a myopic horizon keeps the new build of the last one.
+
+    The capacity ``S`` keeps its floor (``s_nom_min``) and the shares theirs
+    (:func:`_add_monotonicity`), but without this a later horizon could raise the uprate
+    ``R`` under an unchanged ``S``, turning new circuits already built (and paid for) into
+    reconductoring, which ``R`` is credited for at ``capital_cost``. In one solve over
+    several periods pypsa-bill keeps ``S - R`` from decreasing; this bounds the last
+    (or only) period.
+    """
+    m = n.model
+    state = getattr(n, "line_upgrade_state", None) or {}
+    previous = state.get("new_build")
+    uprate = f"Line-{UPRATE}"
+    if previous is None or uprate not in m.variables:
+        return
+    names = pd.Index(m[uprate].indexes["name"])
+    previous = previous.reindex(names).fillna(0.0)
+    names = names[(previous > NEW_BUILD_TOLERANCE).to_numpy()]
+    if names.empty:
+        return
+    floor = n.lines[BASE_COLUMN].reindex(names).astype(float) + previous[names] - NEW_BUILD_TOLERANCE
+    m.add_constraints(
+        m["Line-s_nom"].sel(name=names) - m[uprate].sel(name=names),
+        ">=",
+        _da(floor),
+        name=f"{PREFIX}-new_build-previous_horizon",
     )
 
 
@@ -555,7 +589,9 @@ def correct_iterated_objective(n: pypsa.Network, snapshots=None) -> float:
     pypsa-bill's final solve fixes the lines and adds their investment above ``s_nom_min``
     at ``capital_cost`` to the objective, uprate included; the reconductoring cost of the
     classes is in the final model already. This removes ``capital_cost * R_p`` per period,
-    weighted as in the objective. Returns the correction.
+    weighted as in the objective. In a later myopic horizon ``s_nom_min`` holds what earlier
+    horizons built, their uprate included, so only the uprate added since is removed.
+    Returns the correction.
     """
     data = getattr(n, "line_upgrades", None)
     if data is None or not data.reconductor:
@@ -566,6 +602,9 @@ def correct_iterated_objective(n: pypsa.Network, snapshots=None) -> float:
     periods = _periods(n, sns)
     weights = _period_weights(n, periods, names)
     capital = pd.Series(n.components["Line"].periodized_cost.sel(name=names).to_numpy(), index=names)
+    # the uprate in s_nom_min, built by an earlier myopic horizon (none in a single solve)
+    state = getattr(n, "line_upgrade_state", None) or {}
+    built = state.get("uprate", pd.Series(0.0, index=names)).reindex(names).fillna(0.0)
     correction = 0.0
     for p in periods:
         column = period_capacity_column(UPRATE, p) if p is not None and p != periods[-1] else f"{UPRATE}_opt"
@@ -573,7 +612,7 @@ def correct_iterated_objective(n: pypsa.Network, snapshots=None) -> float:
             column = f"{UPRATE}_opt"
         if column not in lines:
             continue
-        uprate = lines[column].reindex(names).astype(float).fillna(0.0)
+        uprate = (lines[column].reindex(names).astype(float).fillna(0.0) - built).clip(lower=0.0)
         correction -= float((capital * weights[p] * uprate).sum())
     n._objective += correction
     n._objective_constant -= correction
@@ -625,4 +664,15 @@ def store_line_upgrades(n: pypsa.Network) -> None:
         state.update({"d_r": d_r, "dlr": d_o + d_r, "touched": state["rho"] + d_o})
     if "e" in solution:
         state["e"] = solution["e"].sel({DIM: last}).fillna(0.0)
+    # per line, the uprate R and the new build N = S - s0 - R built so far (pandas, not shares)
+    names = data.names.intersection(lines.index)
+    uprate = (
+        lines[f"{UPRATE}_opt"].reindex(names).astype(float).fillna(0.0)
+        if f"{UPRATE}_opt" in lines
+        else pd.Series(0.0, index=names)
+    )
+    if "s_nom_opt" in lines and BASE_COLUMN in lines:
+        state["uprate"] = uprate
+        new_build = lines["s_nom_opt"].reindex(names).astype(float) - lines[BASE_COLUMN].reindex(names) - uprate
+        state["new_build"] = new_build.fillna(0.0).clip(lower=0.0)
     n.line_upgrade_state = state
