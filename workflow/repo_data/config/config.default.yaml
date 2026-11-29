@@ -163,6 +163,7 @@ electricity:
   conventional_carriers: [nuclear, oil, OCGT, CCGT, coal, biomass]   # plant types attached as existing capacity from EIA-860
   renewable_carriers:   [onwind, offwind, offwind_floating, solar, hydro]                        # variable renewables attached as existing capacity
   retirement: economic                   # economic = allow early retirement at fixed cost; technical = existing capacity fixed until its lifetime ends
+  retirement_carriers: [CCGT, OCGT, nuclear, coal, oil, biomass]    # conventional carriers whose existing plants may retire (as `retirement`) without new builds; extendable carriers always may
   honor_planned_retirements: true        # drop existing/proposed units at their EIA planned_generator_retirement_date (false = keep every existing unit indefinitely)
 
   # Capacity-expansion candidates. Carriers listed here get extendable

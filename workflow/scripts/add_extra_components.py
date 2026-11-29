@@ -481,17 +481,31 @@ def split_existing_fleet(
     3. The extendable renewable generators left are the resource sites
        :func:`attach_renewable_vintages` builds from.
 
+    The existing plants of ``electricity: retirement_carriers`` (conventional
+    carriers that are not extendable) are split like those of the extendable
+    thermal carriers, so they too retire economically or on their lifetime, but
+    get no new builds.
+
     Returns the thermal carriers to build and the renewable sites.
     """
     extendable = list(elec_config["extendable_carriers"].get("Generator", []))
     renewable_carriers = set(elec_config.get("renewable_carriers") or []) | set(profile_carriers)
     renewable_new = [car for car in extendable if car in renewable_carriers]
     thermal_new = [car for car in extendable if car not in renewable_carriers and "EGS" not in car]
+    conventional = set(elec_config.get("conventional_carriers") or [])
+
+    retirement_carriers = [car for car in elec_config.get("retirement_carriers") or [] if car not in extendable]
+    ignored = sorted(set(retirement_carriers) - conventional)
+    if ignored:
+        logger.warning(f"retirement_carriers {ignored} are not conventional carriers; they keep a fixed capacity.")
+    retirement_carriers = [car for car in retirement_carriers if car in conventional]
+    retiring = n.generators.carrier.isin(retirement_carriers) & (n.generators.p_nom > 0)
+    n.generators.loc[retiring, "p_nom_extendable"] = True
 
     split_retirement_gens(
         n,
         costs,
-        set(elec_config.get("conventional_carriers") or []) | set(thermal_new),
+        conventional | set(thermal_new),
         economic=economic,
     )
     split_retirement_gens(n, costs, renewable_carriers, economic=False, keep_sites=True)

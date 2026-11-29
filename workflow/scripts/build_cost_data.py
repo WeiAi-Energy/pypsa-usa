@@ -673,6 +673,14 @@ def process_atb_scenario(
     hydrogen_ct["co2_emissions"] = 0
     pivot_atb = pd.concat([pivot_atb, hydrogen_ct], ignore_index=True)
 
+    # The ATB has no oil plants: existing oil units (mostly combustion turbines and
+    # engines) pay the OCGT fixed O&M when they may retire (electricity: retirement_carriers),
+    # as they take the gas CT lifetime (LIFETIME_DATA)
+    oil = pivot_atb["pypsa-name"] == "oil"
+    ocgt = pivot_atb.loc[pivot_atb["pypsa-name"] == "OCGT", "opex_fixed_per_kw"]
+    if oil.any() and not ocgt.empty and pivot_atb.loc[oil, "opex_fixed_per_kw"].isna().all():
+        pivot_atb.loc[oil, "opex_fixed_per_kw"] = ocgt.iloc[0]
+
     pivot_atb["efficiency"] = 3.412 / pivot_atb["heat_rate_mmbtu_per_mwh"]
     pivot_atb["fuel_cost"] = pivot_atb["fuel_cost_real_per_mwhth"] / pivot_atb["efficiency"]
     pivot_atb["marginal_cost"] = pivot_atb["opex_variable_per_mwh"] + pivot_atb["fuel_cost"]

@@ -240,6 +240,10 @@ properties:
       conventional_carriers: {type: array, items: {type: string}}
       renewable_carriers: {type: array, items: {type: string}}
       retirement: {enum: [economic, technical]}
+      retirement_carriers:
+        description: Conventional carriers whose existing plants may retire (as `retirement`) without new builds.
+        type: array
+        items: {type: string}
       honor_planned_retirements: {type: boolean}
 
       remote_contracted_resources:

@@ -295,6 +295,37 @@ def test_renewable_carrier_without_sites_is_not_built(fleet_network, caplog, lis
     assert "offwind" in caplog.text
 
 
+COSTS_OIL = pd.concat(
+    [COSTS_NUCLEAR, pd.DataFrame({"opex_fixed_per_kw": {"oil": 26.0}, "lifetime": {"oil": 55}})],
+)
+
+
+@pytest.mark.parametrize("economic", [True, False])
+def test_retirement_carriers_retire_without_new_builds(fleet_network, caplog, economic):
+    """A fixed conventional carrier listed in retirement_carriers retires like the extendable ones."""
+    n = fleet_network
+    n.add("Carrier", ["oil", "hydro"])
+    n.add("Generator", "oil1", bus="z1", carrier="oil", p_nom=50, p_nom_min=50, p_nom_extendable=False)
+    n.add("Generator", "hydro1", bus="z2", carrier="hydro", p_nom=80, p_nom_extendable=False)
+    config = {
+        **ELEC_CONFIG,
+        "conventional_carriers": ["gas", "nuclear", "oil"],
+        "retirement_carriers": ["oil", "hydro"],
+    }
+
+    thermal, _ = aec.split_existing_fleet(n, config, COSTS_OIL, economic=economic)
+    assert "oil" not in thermal
+    aec.attach_new_thermal(n, COSTS_OIL, thermal, 2030)
+
+    oil = n.generators.loc["oil1 existing"]
+    assert (oil.p_nom, oil.p_nom_max, oil.p_nom_min, oil.p_nom_extendable) == (50, 50, 0, economic)
+    assert oil.capital_cost == pytest.approx(26.0e3)  # fixed O&M only
+    assert (n.generators.carrier == "oil").sum() == 1  # no new oil builds
+    # hydro is not a conventional carrier: it stays fixed, with a warning
+    assert not n.generators.at["hydro1", "p_nom_extendable"]
+    assert "hydro" in caplog.text
+
+
 def test_existing_and_new_thermal_both_get_the_ambient_derate(fleet_network):
     n = fleet_network
     settings = {"prime_movers": {"gas": "combined_cycle", "nuclear": "nuclear"}, "max_outage": 0.4}

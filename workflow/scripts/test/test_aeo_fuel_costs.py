@@ -321,3 +321,29 @@ def test_nuclear_and_biomass_pay_the_atb_fuel_cost():
     )
     # per MWh of electricity, the plants pay the ATB fuel cost
     assert costs.loc[["nuclear", "SMR", "biomass"], "fuel_cost"].tolist() == pytest.approx([10.0, 11.0, 78.0], abs=0.01)
+
+
+def test_oil_takes_the_ocgt_fixed_om():
+    """The ATB has no oil plants: oil (retirement_carriers) pays the OCGT fixed O&M."""
+    import numpy as np
+    from build_cost_data import ATB_VALUE_COLS, process_atb_scenario
+
+    atb = pd.DataFrame(
+        {
+            "pypsa-name": ["OCGT", "CCGT"],
+            "heat_rate_mmbtu_per_mwh": [9.7, 6.4],
+            "opex_variable_per_mwh": [5.0, 2.0],
+            "opex_fixed_per_kw": [21.5, 30.0],
+            "capex_per_kw": [1000.0, 1200.0],
+            "cost_recovery_period_years": [30.0] * 2,
+            "wacc_real": [0.05] * 2,
+        },
+    )
+    for col in ATB_VALUE_COLS:
+        if col not in atb:
+            atb[col] = np.nan
+    aeo = pd.DataFrame({"pypsa-name": ["natural_gas"], "parameter": ["fuel_cost_real_per_mwhth"], "value": [15.0]})
+
+    costs = process_atb_scenario(atb, aeo).pivot(index="pypsa-name", columns="parameter", values="value")
+
+    assert costs.at["oil", "opex_fixed_per_kw"] == pytest.approx(21.5)

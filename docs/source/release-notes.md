@@ -32,6 +32,11 @@
   twice its annual CF in SERC/PJM and half in ERCOT/WECC). `null` keeps the national
   series. The extreme periods still come from the national series.
 
+- **`electricity: retirement_carriers`** lets the existing plants of conventional
+  carriers without new builds (default `oil`, `biomass`) retire as `retirement` sets, like
+  those of the extendable thermal carriers: under `economic` they pay their fixed O&M and
+  may retire early. Oil has no ATB fixed O&M and takes the OCGT value.
+
 - **Reconductoring and DLR investment** (`lines: reconductoring`, `lines: dlr`; needs
   pypsa-bill and the HIFLD line ratings). The new rule `build_line_upgrades` groups the
   base lines of each model line by voltage class. Per class and period the optimisation
