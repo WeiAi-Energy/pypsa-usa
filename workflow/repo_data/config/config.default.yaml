@@ -186,7 +186,7 @@ electricity:
   # p_nom and pay annualized capex; carriers listed only above are
   # fixed (brownfield-only).
   extendable_carriers:
-    Generator:    [solar, onwind, offwind, offwind_floating, OCGT, CCGT, coal, nuclear]
+    Generator:    [solar, onwind, offwind, offwind_floating, OCGT, CCGT, nuclear]
     StorageUnit:  [4hr_battery_storage]                            # Xhr_battery_storage (X = 2..10)
     Store: []                              # candidate Store carriers (e.g. H2_tank); requires sector coupling
     Link:  []                              # candidate Link carriers (e.g. HVDC)
@@ -250,7 +250,7 @@ electricity:
     scenario:                              # EFS/EER/SERVM scenario knobs (ignored if profile=eia)
       efs_case:  reference                 # reference | medium | high
       efs_speed: moderate                  # slow | moderate | rapid
-      eer_file: demand_EER2025_100by2050.h5 # EER h5 (profile=eer): demand_EER2025_100by2050 | demand_EER2025_Baseline_AEO2023 | demand_EER2025_IRAlow
+      eer_file: demand_EER2025_IRAlow.h5 # EER h5 (profile=eer): demand_EER2025_100by2050 | demand_EER2025_Baseline_AEO2023 | demand_EER2025_IRAlow
       aeo:       reference                 # AEO (EIA Annual Energy Outlook) scaling case; reference | high | low
       # ---- profile: servm (CPUC SERVM 2026, California regions) ----
       # Weather year drawn from the stacked 2000-2024 SERVM record. Single-entry
@@ -555,7 +555,7 @@ clustering:
     representative_periods:
       enable: true
       period_length: 24                    # hours per period (extreme and typical); a whole number of snapshots
-      number: 1                            # typical periods per investment period, on top of the 3 extremes
+      number: 2                            # typical periods per investment period, on top of the 3 extremes
       region: nerc_reg                     # bus attribute whose regions' wind CF, solar CF and demand steer the typical periods; null = national series
 
 # KEEP THIS NULL, not {}. cluster_network branches on `is not None`, and an
