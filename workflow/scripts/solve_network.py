@@ -52,6 +52,7 @@ from opts.policy import (
     add_technology_capacity_target_constraints,
     apply_forced_retirements,
 )
+from opts.ramp_limits import drop_ineffective_ramp_limits
 from opts.representative_periods import META_KEY as REPRESENTATIVE_PERIODS_META_KEY
 from opts.representative_periods import add_representative_period_constraints, representative_periods_metadata
 from opts.reserves import (
@@ -142,6 +143,9 @@ def prepare_network(n, solve_opts=None):
         )
         n.set_snapshots(first_nhours)
         n.snapshot_weightings[:] = HOURS_PER_YEAR / nhours
+
+    # on the final dispatch bounds: ramp limits of 0 (no data) and those that cannot bind -> none
+    drop_ineffective_ramp_limits(n)
 
     return n
 

@@ -3,6 +3,13 @@
 
 ## Unreleased
 
+- **Existing wind, solar and hydro plants are no longer frozen by a ramp limit of 0.**
+  WECC ADS reports no ramp rate for them, which arrived as 0, and PyPSA read it as
+  "output may not change": existing solar produced nothing and existing wind and hydro
+  ran flat within each day. Ramp limits of 0 now mean no limit, and limits that the
+  dispatch bounds already imply (at least `max(p_max_pu) - min(p_min_pu, 0)` per
+  snapshot) are dropped for non-committable generators and links, so they add no rows.
+
 - **Ramp limits are rescaled to the snapshot length for every generator**, not only with
   unit commitment: they are given per hour, and PyPSA applies them per snapshot.
 
