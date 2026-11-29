@@ -621,8 +621,8 @@ solving:
       threads: 16
       method: 2                            # 2 = barrier
       crossover: 0                         # 0 = barrier-only solution (no crossover)
-      BarConvTol: 1.e-5
-      ScaleFlag: 2                         # geometric scaling: ~10 % less barrier work than 1 on the 3072s case
+      BarConvTol: 3.e-6
+      ScaleFlag: 1
       Seed: 123
       AggFill: 0
       PreDual: 0
