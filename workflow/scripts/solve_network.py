@@ -36,6 +36,7 @@ from _helpers import (
 )
 from constants import HOURS_PER_YEAR
 from opts.bidirectional_link import add_bidirectional_link_constraints
+from opts.capacity_copies import add_capacity_copies
 from opts.growth import add_growth_limits
 from opts.interchange import add_interchange_constraints
 from opts.interfaces import add_interface_transmission_limits
@@ -270,6 +271,11 @@ def extra_functionality(n, snapshots):
         # Fossil generation constraints
         add_fossil_generation_constraint(n, config)
 
+    # Last, once every constraint is in place: one copy of each capacity variable per
+    # representative period, which shortens the capacity columns of the barrier's A D A'
+    if config["solving"]["options"].get("capacity_copies", True) and representative_periods_metadata(n):
+        add_capacity_copies(n, snapshots)
+
 
 # optional `solving.options` passed on to optimize_transmission_expansion_iteratively
 # when set; pypsa-bill's defaults apply otherwise
@@ -387,8 +393,18 @@ def solve_network(n, config, solving, opts="", **kwargs):
     foresight = snakemake.params.foresight
     kwargs["multi_investment_periods"] = True
 
-    kwargs["solver_options"] = solving["solver_options"][set_of_options] if set_of_options else {}
+    kwargs["solver_options"] = dict(solving["solver_options"][set_of_options]) if set_of_options else {}
     kwargs["solver_name"] = solving["solver"]["name"]
+    # Gurobi's presolve substitutes the capacity copies back (x_k = x); without aggregation
+    # they stay and the barrier factor is about a quarter as large
+    if (
+        cf_solving.get("capacity_copies", True)
+        and representative_periods_metadata(n)
+        and kwargs["solver_name"] == "gurobi"
+        and not any(k.lower() == "aggregate" for k in kwargs["solver_options"])
+    ):
+        kwargs["solver_options"]["Aggregate"] = 0
+        logger.info("Capacity copies: Gurobi presolve aggregation off (Aggregate=0).")
     kwargs["extra_functionality"] = extra_functionality
     kwargs["transmission_losses"] = cf_solving.get("transmission_losses", False)
     kwargs["linearized_unit_commitment"] = cf_solving.get(
