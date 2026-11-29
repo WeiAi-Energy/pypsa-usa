@@ -10,7 +10,10 @@ Features
     Three national series per snapshot: the onshore wind and the solar capacity
     factor, each averaged over the extendable candidates active in the investment
     period with their ``p_nom_max`` as weights, and total demand (the sum of every
-    Load's ``p_set``).
+    Load's ``p_set``). With ``region`` (a bus attribute, ``nerc_reg`` by default) the
+    typical periods are clustered and chosen on the same three series per region
+    instead (:func:`regional_features`), so that the regional pattern of wind, sun and
+    demand of a typical period matches its cluster, not just the national average.
 
 Source periods
     Consecutive, non-overlapping blocks of ``period_length`` hours counted from the
@@ -24,11 +27,11 @@ Extreme periods
     block, so there are always three distinct extremes. Each represents only itself.
 
 Typical periods
-    Ward hierarchical clustering of the remaining blocks on their profiles, each
-    feature divided by its maximum over the investment period. A cluster is
-    represented by the member whose mean wind capacity factor, solar capacity factor
-    and demand (each relative to its mean over the investment period) are closest to
-    the cluster's.
+    Ward hierarchical clustering of the remaining blocks on their profiles of the
+    national, or with ``region`` the regional, features, each divided by its maximum
+    over the investment period. A cluster is represented by the member whose mean of
+    every feature (relative to its mean over the investment period) is closest to the
+    cluster's.
 
 Weights
     ``objective`` and ``generators`` are multiplied by the block's weight: 1 for an
@@ -109,10 +112,52 @@ def national_features(n, period) -> pd.DataFrame:
     )
 
 
-def _usable_features(features: pd.DataFrame) -> list[str]:
+def regional_features(n, period, region: str) -> pd.DataFrame:
+    """
+    Wind CF, solar CF and demand of each region of one investment period, indexed by timestep.
+
+    ``region`` is a bus attribute (e.g. ``nerc_reg``). Columns are ``"<feature>|<region>"``;
+    a region's capacity factors average its extendable candidates active in the period
+    with their ``p_nom_max`` as weights, as :func:`national_features` does nationally. A
+    region without candidates of a technology has no column for it.
+    """
+    if region not in n.buses:
+        raise ValueError(f"representative_periods.region: the buses have no attribute {region!r}.")
+    bus_region = n.buses[region].astype(str)
+    sns = n.snapshots[n.snapshots.get_level_values("period") == period]
+    columns = {}
+
+    gens = n.generators
+    active = n.get_active_assets("Generator", period).reindex(gens.index, fill_value=False)
+    for feature, carriers in (("wind", WIND_CARRIERS), ("solar", SOLAR_CARRIERS)):
+        candidates = gens.index[
+            gens.carrier.isin(carriers)
+            & gens.p_nom_extendable
+            & active
+            & np.isfinite(gens.p_nom_max)
+            & (gens.p_nom_max > 0)
+        ]
+        if candidates.empty:
+            continue
+        cf = n.get_switchable_as_dense("Generator", "p_max_pu", snapshots=sns, inds=candidates)
+        weights = gens.loc[candidates, "p_nom_max"]
+        regions = gens.loc[candidates, "bus"].map(bus_region)
+        weighted = cf.mul(weights, axis=1)
+        for name, members in regions.groupby(regions).groups.items():
+            columns[f"{feature}|{name}"] = (weighted[members].sum(axis=1) / weights[members].sum()).to_numpy()
+
+    load = n.get_switchable_as_dense("Load", "p_set", snapshots=sns)
+    load_region = n.loads.loc[load.columns, "bus"].map(bus_region)
+    for name, members in load_region.groupby(load_region).groups.items():
+        columns[f"load|{name}"] = load[members].sum(axis=1).to_numpy()
+
+    return pd.DataFrame(columns, index=sns.get_level_values("timestep"))
+
+
+def _usable_features(features: pd.DataFrame, names=FEATURES) -> list[str]:
     """Features that carry a ranking signal: present, positive somewhere and not flat."""
     usable = []
-    for name in FEATURES:
+    for name in names:
         series = features[name]
         if series.isna().any() or series.max() <= 0 or np.isclose(series.max(), series.min()):
             logger.warning("Feature %r is missing or flat; it does not steer the period selection.", name)
@@ -123,7 +168,13 @@ def _usable_features(features: pd.DataFrame) -> list[str]:
     return usable
 
 
-def select_periods(features: pd.DataFrame, hours: pd.Series, steps: int, number: int) -> list[dict]:
+def select_periods(
+    features: pd.DataFrame,
+    hours: pd.Series,
+    steps: int,
+    number: int,
+    cluster_features: pd.DataFrame | None = None,
+) -> list[dict]:
     """
     Choose the extreme and typical blocks of one investment period.
 
@@ -137,6 +188,10 @@ def select_periods(features: pd.DataFrame, hours: pd.Series, steps: int, number:
         Snapshots per block.
     number : int
         Typical periods to choose.
+    cluster_features : pd.DataFrame, optional
+        One row per snapshot, positionally aligned with ``features``, any columns
+        (e.g. :func:`regional_features`): the typical periods are clustered and chosen
+        on these instead of ``features``. The extremes always come from ``features``.
 
     Returns
     -------
@@ -180,9 +235,13 @@ def select_periods(features: pd.DataFrame, hours: pd.Series, steps: int, number:
             f"representative_periods.number ({number}) exceeds the {len(rest)} periods left after the extremes.",
         )
 
-    columns = [FEATURES.index(f) for f in usable]
-    scale = features[usable].max().to_numpy()
-    x = (profiles[rest][:, :, columns] / scale).reshape(len(rest), -1)
+    if cluster_features is None:
+        cluster_features = features[usable]
+    else:
+        cluster_features = cluster_features[_usable_features(cluster_features, cluster_features.columns)]
+    values = cluster_features.to_numpy()
+    cluster_profiles = values[:used].reshape(n_blocks, steps, values.shape[1])
+    x = (cluster_profiles[rest] / values.max(axis=0)).reshape(len(rest), -1)
     if number == len(rest):
         clusters = np.arange(1, len(rest) + 1)
     elif number == 1:
@@ -190,8 +249,8 @@ def select_periods(features: pd.DataFrame, hours: pd.Series, steps: int, number:
     else:
         clusters = fcluster(linkage(x, method="ward"), t=number, criterion="maxclust")
 
-    # pick each cluster's member closest to the cluster in mean wind CF, solar CF and demand
-    relative_means = (block_means[usable] / features[usable].mean()).to_numpy()
+    # pick each cluster's member closest to the cluster in the mean of every feature
+    relative_means = cluster_profiles.mean(axis=1) / values.mean(axis=0)
     for cluster in np.unique(clusters):
         members = rest[clusters == cluster]
         target = relative_means[members].mean(axis=0)
@@ -234,6 +293,7 @@ def apply_representative_periods(n, rep_cfg) -> dict:
     """
     period_hours = float(rep_cfg.get("period_length", 24))
     number = int(rep_cfg.get("number", 8))
+    region = rep_cfg.get("region")
     if period_hours <= 0:
         raise ValueError("representative_periods.period_length must be positive.")
     if number < 1:
@@ -261,8 +321,17 @@ def apply_representative_periods(n, rep_cfg) -> dict:
         steps = round(steps)
 
         features = national_features(n, period)
+        cluster_features = None
+        if region:
+            cluster_features = regional_features(n, period, region).reset_index(drop=True)
+            logger.info(
+                "Typical periods of %s clustered on %d series (wind CF, solar CF, demand per %r).",
+                period,
+                cluster_features.shape[1],
+                region,
+            )
         objective = weightings.loc[sns, "objective"].reset_index(drop=True)
-        entries = select_periods(features, objective, steps, number)
+        entries = select_periods(features, objective, steps, number, cluster_features)
 
         timesteps = sns.get_level_values("timestep")
         period_meta = []

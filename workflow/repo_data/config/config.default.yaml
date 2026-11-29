@@ -527,6 +527,7 @@ clustering:
       enable: true
       period_length: 24                    # hours per period (extreme and typical); a whole number of snapshots
       number: 1                            # typical periods per investment period, on top of the 3 extremes
+      region: nerc_reg                     # bus attribute whose regions' wind CF, solar CF and demand steer the typical periods; null = national series
 
 # KEEP THIS NULL, not {}. cluster_network branches on `is not None`, and an
 # empty mapping would send it down the custom-weights path: it re-normalises

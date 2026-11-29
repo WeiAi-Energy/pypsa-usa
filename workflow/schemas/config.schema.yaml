@@ -534,6 +534,9 @@ properties:
               enable: {type: boolean}
               period_length: {type: number, exclusiveMinimum: 0}
               number: {type: integer, minimum: 1}
+              region:
+                description: Bus attribute whose regions' wind CF, solar CF and demand steer the typical periods; null = national series.
+                type: [string, "null"]
 
   focus_weights:
     description: >

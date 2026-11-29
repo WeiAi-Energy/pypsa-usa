@@ -557,10 +557,12 @@ active in the period with their `p_nom_max` as weights, and total demand.
   capacity factor and the lowest mean solar capacity factor. A block already taken passes
   to the next-ranked one, so the three are distinct. Each has weight 1.
 - **Typical periods**: Ward hierarchical clustering of the other blocks into `number`
-  clusters, on their profiles (each series divided by its maximum). Each cluster is
-  represented by the member whose mean wind CF, solar CF and demand are closest to the
-  cluster's, weighted by the cluster size, scaled so that each investment period's
-  weightings still sum to 8760 h.
+  clusters, on their profiles (each series divided by its maximum). With `region` (a bus
+  attribute, `nerc_reg` by default) the clustering uses the wind CF, solar CF and demand
+  of every region instead of the national series, so that a typical period also matches
+  the regional pattern of its cluster. Each cluster is represented by the member whose
+  mean of every series is closest to the cluster's, weighted by the cluster size, scaled
+  so that each investment period's weightings still sum to 8760 h.
 
 Snapshots keep their real timestamps. The `objective` and `generators` weightings carry
 the period weights; `stores` keeps the timestep length, so storage balances measure

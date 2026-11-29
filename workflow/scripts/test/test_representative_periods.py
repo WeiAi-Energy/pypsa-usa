@@ -12,7 +12,13 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 from _helpers import get_multiindex_snapshots
 from opts.representative_periods import add_representative_period_constraints, block_ids
 from opts.reserves import add_ERM_constraints
-from select_representative_periods import META_KEY, apply_representative_periods, national_features, select_periods
+from select_representative_periods import (
+    META_KEY,
+    apply_representative_periods,
+    national_features,
+    regional_features,
+    select_periods,
+)
 
 DAYS = 10
 PERIODS = [2030, 2040]
@@ -160,6 +166,43 @@ def test_national_features_weight_capacity_factors_by_p_nom_max():
     expected = (cf.wind_big * 1000 + cf.wind_small * 10) / 1010
     np.testing.assert_allclose(features.wind.to_numpy(), expected.to_numpy())
     np.testing.assert_allclose(features.load.to_numpy(), n.loads_t.p_set.loc[sns, "load"].to_numpy())
+
+
+def test_regional_features_per_region():
+    n = _network()
+    n.add("Bus", "z2", carrier="AC", nerc_reg="NERC2")
+    n.generators.loc["wind_small", "bus"] = "z2"
+    n.add("Load", "load2", bus="z2", p_set=pd.Series(100.0, index=n.snapshots))
+
+    features = regional_features(n, 2030, "nerc_reg")
+
+    sns = n.snapshots[n.snapshots.get_level_values("period") == 2030]
+    cf = n.generators_t.p_max_pu.loc[sns]
+    assert set(features.columns) == {"wind|NERC1", "wind|NERC2", "solar|NERC1", "load|NERC1", "load|NERC2"}
+    np.testing.assert_allclose(features["wind|NERC1"].to_numpy(), cf.wind_big.to_numpy())
+    np.testing.assert_allclose(features["wind|NERC2"].to_numpy(), cf.wind_small.to_numpy())
+    np.testing.assert_allclose(features["load|NERC2"].to_numpy(), 100.0)
+
+
+def test_typical_period_matches_the_regional_pattern():
+    """The national series are the same on every non-extreme day; only the regional wind differs."""
+    # days 0-2 are the extremes (demand peak, wind lull, solar lull); days 3-7 differ only regionally
+    load = [2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    wind = [0.4, 0.1, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4]
+    solar = [0.3, 0.3, 0.1, 0.3, 0.3, 0.3, 0.3, 0.3]
+    east = [0.4, 0.1, 0.4, 0.2, 0.6, 0.4, 0.25, 0.55]  # mean of days 3-7: 0.4, met on day 5
+    features = pd.DataFrame({"wind": _daily(wind), "solar": _daily(solar), "load": _daily(load)})
+    regional = pd.DataFrame(
+        {"wind|east": _daily(east), "wind|west": 2 * features.wind - _daily(east), "load|all": features.load}
+    )
+    hours = pd.Series(1.0, index=features.index)
+
+    entries = select_periods(features, hours, steps=24, number=1, cluster_features=regional)
+
+    extremes = {e["label"]: e["block"] for e in entries if e["kind"] == "extreme"}
+    assert extremes == {"demand_max": 0, "wind_min": 1, "solar_min": 2}
+    typical = [e for e in entries if e["kind"] == "typical"]
+    assert [(e["block"], e["members"]) for e in typical] == [(5, 5)]
 
 
 def test_apply_representative_periods_reduces_and_reweights():

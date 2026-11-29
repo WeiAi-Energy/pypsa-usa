@@ -24,6 +24,14 @@
   storage exists only where its units are active; before, a unit built in a later period
   had unconstrained shadow variables in the earlier ones.
 
+- **Representative periods follow the regional weather** (`clustering: temporal:
+  representative_periods: region`, `nerc_reg` by default). The typical periods are
+  clustered and chosen on the wind CF, solar CF and demand of every region of the bus
+  attribute, not only on the national series, which could pick days with the national
+  average but the wrong regional pattern (on the 3072-county test, onshore wind about
+  twice its annual CF in SERC/PJM and half in ERCOT/WECC). `null` keeps the national
+  series. The extreme periods still come from the national series.
+
 - **Reconductoring and DLR investment** (`lines: reconductoring`, `lines: dlr`; needs
   pypsa-bill and the HIFLD line ratings). The new rule `build_line_upgrades` groups the
   base lines of each model line by voltage class. Per class and period the optimisation
