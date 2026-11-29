@@ -286,6 +286,7 @@ ITERATION_OPTIONS = (
     "proximal_adaptive",
     "proximal_ceiling",
     "sensitivity_tolerance",
+    "capacity_tolerance",
 )
 
 

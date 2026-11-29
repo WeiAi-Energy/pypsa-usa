@@ -15,6 +15,7 @@ options,,,
 -- proximal_adaptive,bool,"{'true','false'}","Optional, ``slp`` only. Double the proximal weight, up to ``proximal_ceiling``, when successive steps move capacity back. Defaults to true."
 -- proximal_ceiling,--,float,"Optional, ``slp`` only. Upper bound of the adaptive proximal weight. Defaults to 4."
 -- sensitivity_tolerance,--,float,"Optional, ``slp`` only. Line sensitivities below this share of the line's voltage drop at its capacity are dropped. Defaults to 1e-4."
+-- capacity_tolerance,MW,float,"Optional. The final solve fixes a line or HVDC link at its minimum capacity (``s_nom_min``, ``p_nom_min``) when its last iterate exceeds it by less than this, and sets uprates below it to zero. This removes barrier round-off (down to ~1e-7 MW) from the fixed model. Defaults to 1e-3."
 -- capacity_copies,--,bool,"Defaults to ``true``; only acts with representative periods. Each representative period uses its own copy of every capacity variable, tied to it by an equality, which makes the barrier factor about a quarter as large. With Gurobi, presolve aggregation is turned off (``Aggregate=0``) so that the copies stay."
 -- transmission_losses,int,[0-9],"Add piecewise linear approximation of transmission losses based on n tangents. 0 means losses are ignored; the shipped default is 2."
 -- linearized_unit_commitment,bool,"{'true','false'}",Whether to optimise using the linearized unit commitment formulation.

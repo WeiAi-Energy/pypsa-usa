@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+- **The final solve of the line iteration drops barrier round-off from fixed
+  capacities** (`solving: options: capacity_tolerance`, 1e-3 MW): lines and HVDC links
+  less than that above their minimum are fixed at it, and smaller uprates are zero,
+  instead of putting right-hand sides down to ~1e-7 MW into the model.
+
 - **Existing wind, solar and hydro plants are no longer frozen by a ramp limit of 0.**
   WECC ADS reports no ramp rate for them, which arrived as 0, and PyPSA read it as
   "output may not change": existing solar produced nothing and existing wind and hydro
