@@ -368,3 +368,33 @@ def test_fix_inter_trans_grp_transmission_needs_groups():
     n.add("Line", "ab", bus0="a", bus1="b", x=0.1, s_nom=100, s_nom_extendable=True)
     with pytest.raises(ValueError, match="trans_grp"):
         fix_inter_trans_grp_transmission(n)
+
+
+def test_planned_lines_are_part_of_the_reference():
+    """Lines built by 2030 (s_nom_planned) belong to the grid the ll factor is applied to."""
+    n = two_bus_network()
+    n.add("Line", "ab_planned", bus0="a", bus1="b", carrier="AC", x=0.2, r=0.02, s_nom=50, length=100)
+    n.lines["s_nom_planned"] = 0.0
+    n.lines.at["ab_planned", "s_nom_planned"] = 50.0
+    set_transmission_limit_by_period(n, parse_ll_by_period("2040v1.2"))
+    # (100 + 50) MW x 100 km
+    assert n.global_constraints.at["lv_limit_2040", "constant"] == pytest.approx(1.2 * 15000)
+
+
+def test_candidate_dc_link_is_built_only_after_the_first_period():
+    """A zero-capacity DC pair stays empty in the unoptimised 2030 and is built in 2040."""
+    n = two_bus_network()
+    n.add("Carrier", "DC")
+    for name, bus0, bus1 in (("dc_fwd", "a", "b"), ("dc_rev", "b", "a")):
+        n.add("Link", name, bus0=bus0, bus1=bus1, carrier="DC", p_nom=0, length=100, capital_cost=0.001)
+    halve_paired_link_length(n)
+    set_transmission_limit_by_period(n, parse_ll_by_period("2040v1.5"))
+    assert n.links.loc[["dc_fwd", "dc_rev"], "p_nom_extendable"].all()
+    solve(n)
+    assert n.links.loc[["dc_fwd", "dc_rev"], "p_nom_2030_opt"].tolist() == pytest.approx([0, 0])
+    assert n.lines.at["ab", "s_nom_2030_opt"] == pytest.approx(100)
+    built = n.links.loc[["dc_fwd", "dc_rev"], "p_nom_2040_opt"]
+    assert built.iat[0] == pytest.approx(built.iat[1])
+    # 1.5 x 100 MW x 100 km of today's line, the cheap DC pair taking the expansion
+    assert built.iat[0] * 50 * 2 + n.lines.at["ab", "s_nom_2040_opt"] * 100 == pytest.approx(15000)
+    assert built.iat[0] > 0

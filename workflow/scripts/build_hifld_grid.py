@@ -63,6 +63,21 @@ The five things HIFLD cannot supply on its own
    ``powerplants.csv`` (PUDL/EIA, carries lat/lon) to buses by coordinate, so it
    follows the topology automatically. Only BE's own ``plant.csv`` -- used solely
    for hydro -- is keyed by BE bus id, so it is re-keyed here by coordinate.
+
+Planned transmission
+--------------------
+With ``model_topology.planned_transmission.enable`` the planned AC lines of
+``scripts/prepare_ogf_planned_transmission.py`` join the HIFLD records before the
+endpoints are clustered, so they go through exactly the same treatment: an end within
+``SITE_RADIUS_KM`` of an HIFLD endpoint shares its site, any other end becomes a site of
+its own, lines across the interconnection seam are cut and lines leaving the country are
+dropped. Their ``planned`` flag (1 for the lines built by 2030, 0 for those built since
+the HIFLD data) is written to ``branch.csv`` (and on to ``Line.s_nom_planned`` by
+``build_base_network``). The planned DC links are appended to
+BE's and put on the nearest bus like them. A grid fragment that holds a planned line is
+kept instead of dropped (a planned line need not touch the main grid at the substation
+level, and a ``simpl: county`` run joins every bus of a county anyway); the other
+fragments are dropped as without planned transmission.
 """
 
 import itertools
@@ -230,6 +245,39 @@ def reduce_lines(raw: gpd.GeoDataFrame) -> pd.DataFrame:
         },
     )
     return out.sort_values("id").reset_index(drop=True)[COLUMNS]
+
+
+def read_planned_lines(path) -> pd.DataFrame:
+    """Planned AC lines in the :data:`COLUMNS` of :func:`reduce_lines`.
+
+    ``ogf`` marks every one of them, ``planned`` (from the table) those built by 2030; the
+    ones built since the HIFLD data have ``planned`` 0 and count as today's grid.
+    """
+    planned = pd.read_csv(path)
+    planned = planned[planned.dc == 0]
+    return planned[[*COLUMNS, "record_id", "planned"]].assign(ogf=1)
+
+
+def log_planned_dropped(ac, drop, reason):
+    """Log the planned (OGF) lines among the records ``drop`` removes."""
+    if "ogf" not in ac or not drop.any():
+        return
+    gone = ac[np.asarray(drop) & (ac.ogf.to_numpy() == 1)]
+    if len(gone):
+        logger.info(
+            "%s: %d planned line(s) (%.0f km): %s",
+            reason,
+            len(gone),
+            gone.route_km.sum(),
+            ", ".join(sorted(set(gone.record_id.astype(str)))),
+        )
+
+
+def county_of(lat, lon, county_shapes) -> np.ndarray:
+    """County id (``GEOID``) of each point: the county it lies in, or the nearest one."""
+    points = gpd.GeoDataFrame(geometry=gpd.points_from_xy(np.asarray(lon), np.asarray(lat)), crs="EPSG:4326")
+    hit = gpd.sjoin_nearest(points.to_crs("EPSG:5070"), county_shapes[["GEOID", "geometry"]].to_crs("EPSG:5070"))
+    return hit.groupby(level=0).GEOID.first().reindex(range(len(points))).to_numpy()
 
 
 def haversine_km(lon1, lat1, lon2, lat2):
@@ -574,17 +622,20 @@ def build_sites(ac):
     """Cluster line endpoints into substation sites and drop the station jumpers."""
     site = cluster_sites(np.concatenate([ac.lon1, ac.lon2]), np.concatenate([ac.lat1, ac.lat2]))
     bus0, bus1 = site[: len(ac)], site[len(ac) :]
-    site_xy = (
-        pd.DataFrame(
-            {
-                "site": site,
-                "lon": np.concatenate([ac.lon1, ac.lon2]),
-                "lat": np.concatenate([ac.lat1, ac.lat2]),
-            },
-        )
-        .groupby("site")[["lon", "lat"]]
-        .mean()
+    ends = pd.DataFrame(
+        {
+            "site": site,
+            "lon": np.concatenate([ac.lon1, ac.lon2]),
+            "lat": np.concatenate([ac.lat1, ac.lat2]),
+        },
     )
+    if "ogf" in ac:
+        # a site with an HIFLD endpoint keeps the position of its HIFLD endpoints, so a
+        # planned line that joins it does not move the HIFLD lines there
+        ogf = np.concatenate([ac.ogf, ac.ogf]) == 1
+        hifld_site = pd.Series(~ogf).groupby(site).transform("any").to_numpy()
+        ends = ends[~(ogf & hifld_site)]
+    site_xy = ends.groupby("site")[["lon", "lat"]].mean()
 
     self_loop = bus0 == bus1
     logger.info(
@@ -595,6 +646,7 @@ def build_sites(ac):
         int(self_loop.sum()),
         ac.route_km.to_numpy()[self_loop].sum(),
     )
+    log_planned_dropped(ac, self_loop, "Both ends on one site")
     return ac[~self_loop].reset_index(drop=True), bus0[~self_loop], bus1[~self_loop], site_xy
 
 
@@ -643,6 +695,8 @@ def build_branches(
             "interconnect": interconnect[bus0],
         },
     )
+    if "planned" in ac:
+        lines["planned"] = ac.planned.to_numpy()
 
     # One transformer per adjacent pair of voltage classes present at a site, so a
     # 69/138/345 kV site gets 69-138 and 138-345 rather than a full mesh.
@@ -672,6 +726,8 @@ def build_branches(
     logger.info("Transformers: %d at %d multi-voltage site(s).", len(transformers), transformers.site.nunique())
 
     branch = pd.concat([lines, transformers.drop(columns=["site", "c_lo", "c_hi"])], ignore_index=True)
+    if "planned" in branch:
+        branch["planned"] = branch.planned.fillna(0).astype(int)
     for column, value in (
         ("rateB", 0.0),
         ("rateC", 0.0),
@@ -699,6 +755,19 @@ def main(snakemake):
     ac = lines.query("dc == 0").reset_index(drop=True)
     logger.info("Read %d HIFLD line record(s), %d of them AC.", len(lines), len(ac))
 
+    planned = bool(snakemake.params.get("planned_transmission", False))
+    if planned:
+        # appended after the HIFLD records, so an end that joins an HIFLD site keeps
+        # that site's (first-seen) label
+        extra = read_planned_lines(snakemake.input.planned_ac_lines)
+        ac = pd.concat([ac.assign(planned=0, ogf=0), extra], ignore_index=True)
+        logger.info(
+            "Added %d planned AC line(s) (%.0f km of route) from %s.",
+            len(extra),
+            extra.route_km.sum(),
+            snakemake.input.planned_ac_lines,
+        )
+
     ac, bus0, bus1, site_xy = build_sites(ac)
 
     # ---- United States only ------------------------------------------------
@@ -719,6 +788,7 @@ def main(snakemake):
         int((~keep).sum()),
         ac.route_km.to_numpy()[~keep].sum(),
     )
+    log_planned_dropped(ac, ~keep, "An end outside the United States")
     ac, bus0, bus1 = ac[keep].reset_index(drop=True), bus0[keep], bus1[keep]
 
     # ---- interconnections and the seam ------------------------------------
@@ -729,15 +799,32 @@ def main(snakemake):
         int(crosses_seam.sum()),
         ac.route_km.to_numpy()[crosses_seam].sum(),
     )
+    log_planned_dropped(ac, crosses_seam, "Across the interconnection seam")
     ac, bus0, bus1 = ac[~crosses_seam].reset_index(drop=True), bus0[~crosses_seam], bus1[~crosses_seam]
 
     keep_site = largest_component_per_interconnect(len(site_xy), bus0, bus1, interconnect)
     keep = keep_site[bus0] & keep_site[bus1]
+    if planned:
+        # a fragment that holds a planned line stays: the county clustering joins it to the
+        # rest; every other fragment goes, as without planned transmission
+        graph = coo_matrix((np.ones(len(bus0)), (bus0, bus1)), shape=(len(site_xy), len(site_xy)))
+        _, component = connected_components(graph + graph.T, directed=False)
+        with_planned = np.unique(component[bus0[ac.ogf.to_numpy() == 1]])
+        planned_fragment = ~keep & np.isin(component[bus0], with_planned)
+        logger.info(
+            "Keeping %d line(s) (%.0f km) in %d disconnected fragment(s) that hold %d planned line(s).",
+            int(planned_fragment.sum()),
+            ac.route_km.to_numpy()[planned_fragment].sum(),
+            len(np.unique(component[bus0[planned_fragment]])),
+            int((planned_fragment & (ac.ogf.to_numpy() == 1)).sum()),
+        )
+        keep = keep | planned_fragment
     logger.info(
         "Dropping %d further line(s) (%.0f km) left in disconnected fragments.",
         int((~keep).sum()),
         ac.route_km.to_numpy()[~keep].sum(),
     )
+    log_planned_dropped(ac, ~keep, "In a disconnected fragment")
     ac, bus0, bus1 = ac[keep].reset_index(drop=True), bus0[keep], bus1[keep]
 
     # renumber the surviving sites densely
@@ -800,9 +887,10 @@ def main(snakemake):
     )
 
     # ---- load allocation weights from population --------------------------
+    county_shapes = gpd.read_file(snakemake.input.county_shapes)
     site_population = population_weights(
         site_xy,
-        gpd.read_file(snakemake.input.county_shapes),
+        county_shapes,
         load_county_population(snakemake.input.county_population),
     )
     logger.info(
@@ -854,25 +942,71 @@ def main(snakemake):
 
     # ---- DC links, re-keyed by coordinate ---------------------------------
     be_dcline = pd.read_csv(snakemake.input.be_dcline, index_col=0)
+    ends = {
+        f"{side}_{coord}": be_dcline[f"{side}_bus_id"].map(be_bus[coord])
+        for side in ("from", "to")
+        for coord in ("lat", "lon")
+    }
+    if planned:
+        # planned links carry their own end coordinates and no BE bus
+        extra = pd.read_csv(snakemake.input.planned_dc_lines, index_col=0)
+        be_dcline = pd.concat([be_dcline.assign(planned=0), extra[[*be_dcline.columns, "planned"]]])
+        for key, values in ends.items():
+            ends[key] = pd.concat([values, extra[key]])
+        logger.info("Added %d planned DC link(s) (%.0f MW).", len(extra), extra.Pt.sum())
     new_from, d_from = rekey_by_coordinate(
-        be_dcline.from_bus_id.map(be_bus.lat),
-        be_dcline.from_bus_id.map(be_bus.lon),
+        ends["from_lat"],
+        ends["from_lon"],
         located,
         MAX_REKEY_KM["dcline"],
         restrict_to=be_dcline.from_interconnect,
     )
     new_to, d_to = rekey_by_coordinate(
-        be_dcline.to_bus_id.map(be_bus.lat),
-        be_dcline.to_bus_id.map(be_bus.lon),
+        ends["to_lat"],
+        ends["to_lon"],
         located,
         MAX_REKEY_KM["dcline"],
         restrict_to=be_dcline.to_interconnect,
     )
+    ogf_link = be_dcline.index.astype(str).str.startswith("OGF-")
+    if planned:
+        # a planned end goes on the nearest bus of its own county (when the county has
+        # one), so that a county-resolution model connects the link where it ends
+        bus_county = pd.Series(county_of(located.lat, located.lon, county_shapes), index=located.index)
+        for side, new_ids, moved in (("from", new_from, d_from), ("to", new_to, d_to)):
+            for i in np.flatnonzero(ogf_link):
+                lat, lon = ends[f"{side}_lat"].iat[i], ends[f"{side}_lon"].iat[i]
+                county = county_of([lat], [lon], county_shapes)[0]
+                ic = be_dcline[f"{side}_interconnect"].iat[i]
+                candidates = located[(bus_county == county).to_numpy() & (located.interconnect == ic).to_numpy()]
+                if candidates.empty:
+                    continue
+                bus, km = rekey_by_coordinate([lat], [lon], candidates, np.inf)
+                if bus[0] != new_ids[i]:
+                    logger.info(
+                        "Planned DC link %s, %s end: bus %d in its county %s (%.1f km) instead of the nearest "
+                        "bus %d (%.1f km).",
+                        be_dcline.index[i],
+                        side,
+                        bus[0],
+                        county,
+                        km[0],
+                        new_ids[i],
+                        moved[i],
+                    )
+                new_ids[i], moved[i] = bus[0], km[0]
     dcline_out = be_dcline.assign(from_bus_id=new_from, to_bus_id=new_to)
-    dcline_out = dcline_out[(new_from >= 0) & (new_to >= 0) & (new_from != new_to)]
+    kept = (new_from >= 0) & (new_to >= 0) & (new_from != new_to)
+    if planned and (~kept & ogf_link).any():
+        logger.warning(
+            "Planned DC link(s) dropped (no bus within %.0f km, or both ends on one bus): %s",
+            MAX_REKEY_KM["dcline"],
+            ", ".join(be_dcline.index[~kept & ogf_link].astype(str)),
+        )
+    dcline_out = dcline_out[kept]
     dcline_out.index.name = "dcline_id"
     logger.info(
-        "DC links: kept %d of %d BE links, median end moved %.1f km.",
+        "DC links: kept %d of %d links, median end moved %.1f km.",
         len(dcline_out),
         len(be_dcline),
         float(np.median(np.r_[d_from, d_to])),

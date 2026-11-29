@@ -28,7 +28,7 @@ from _helpers import (
     set_scenario_config,
     update_config_from_wildcards,
 )
-from constants import HOURS_PER_YEAR
+from constants import HOURS_PER_YEAR, PLANNED_LINE_COL
 from opts.bidirectional_link import bidirectional_pairs
 from select_representative_periods import META_KEY, apply_representative_periods, representative_periods_enabled
 
@@ -189,10 +189,24 @@ def halve_paired_link_length(n):
 
 
 def _transmission_reference(n, ll_type):
-    """Today's length- (``v``) or cost- (``c``) weighted capacity of AC lines and AC/DC links."""
+    """
+    The length- (``v``) or cost- (``c``) weighted capacity of AC lines and AC/DC links in the network.
+
+    With ``model_topology.planned_transmission`` this is the grid of the first investment
+    period: it holds the planned lines built by 2030 (``s_nom_planned``) at full capacity,
+    and candidate DC links at zero.
+    """
     col = "capital_cost" if ll_type == "c" else "length"
     links = n.links[n.links.carrier.isin(["AC", "DC"])] if not n.links.empty else n.links
+    planned = n.lines.get(PLANNED_LINE_COL, pd.Series(0.0, index=n.lines.index)).fillna(0.0) @ n.lines[col]
+    if planned:
+        logger.info(f"The transmission reference includes {planned:.4g} of planned lines (built by 2030).")
     return n.lines.s_nom @ n.lines[col] + links.p_nom @ links[col]
+
+
+def _transmission_limit(n, ll_type, factor):
+    """The ll limit: ``factor`` times the reference volume."""
+    return round(float(factor) * _transmission_reference(n, ll_type), 2)
 
 
 def _make_transmission_extendable(n):
@@ -311,7 +325,7 @@ def set_transmission_limit_by_period(n, limits):
     # an `opt` period gets an infinite limit, so solve_network still builds its capacity
     for period, (ll_type, factor) in by_period.items():
         con_type = "expansion_cost" if ll_type == "c" else "volume_expansion"
-        constant = np.inf if factor == "opt" else round(float(factor) * _transmission_reference(n, ll_type), 2)
+        constant = np.inf if factor == "opt" else _transmission_limit(n, ll_type, factor)
         n.add(
             "GlobalConstraint",
             f"l{ll_type}_limit_{period}",
@@ -336,15 +350,13 @@ def set_transmission_limit(n, ll_type, factor):
     """
     logger.info(f"Setting transmission limit for {ll_type} to {factor}")
 
-    ref = _transmission_reference(n, ll_type)
-
     if factor == "opt" or float(factor) > 1.0:
         # if opt allows expansion set respective lines/links to extendable
         # all links prior to this point have extendable set to false
         _make_transmission_extendable(n)
     if factor != "opt":
         con_type = "expansion_cost" if ll_type == "c" else "volume_expansion"
-        rhs = round(float(factor) * ref, 2)
+        rhs = _transmission_limit(n, ll_type, factor)
         n.add(
             "GlobalConstraint",
             f"l{ll_type}_limit",

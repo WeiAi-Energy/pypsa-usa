@@ -90,10 +90,25 @@ if config["model_topology"]["transmission_network"] == "hifld" and "EGS" in (
 # and writes it in BE's schema so build_base_network reads it unchanged. It is
 # built once nationally (interconnection labelling needs the whole graph), hence
 # the usa shapes; build_base_network filters it by {interconnect}.
+def planned_transmission_files(wildcards):
+    """The planned AC line and DC link tables, when model_topology.planned_transmission is on."""
+    planned = config["model_topology"].get("planned_transmission") or {}
+    if not planned.get("enable", False):
+        return {}
+    return {
+        "planned_ac_lines": planned["ac_lines"],
+        "planned_dc_lines": planned["dc_lines"],
+    }
+
+
 rule build_hifld_grid:
     params:
         length_factor=config_provider("lines", "length_factor"),
+        planned_transmission=config_provider(
+            "model_topology", "planned_transmission", "enable", default=False
+        ),
     input:
+        unpack(planned_transmission_files),
         hifld_lines=DATA + "hifld/transmission_lines.geojson",
         county_population=DATA + "population/DECENNIALDHC2020.P1-Data.csv",
         county_shapes=SHARED_GEOSPATIAL + "usa/county_shapes.geojson",

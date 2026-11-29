@@ -161,6 +161,12 @@ TBTU_2_MWH = 1e6 * (1 / MMBTU_MWHthemal)
 FWD_SUFFIX = "_fwd"
 REV_SUFFIX = "_rev"
 
+# planned (not yet built) capacity in MW of a line / an AC or DC link, set from
+# model_topology.planned_transmission and kept apart from today's capacity by the
+# transmission limits (prepare_network)
+PLANNED_LINE_COL = "s_nom_planned"
+PLANNED_LINK_COL = "p_nom_planned"
+
 
 ###############################
 # Constants for Region Mappings

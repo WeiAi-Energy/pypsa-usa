@@ -1,0 +1,63 @@
+id,kv,dc,lon1,lat1,lon2,lat2,route_km,planned,tier,record_id,branch,project,segment,est_year,status,processing
+900000000,345,0,-91.439223,44.348468,-91.911019,44.30965,44.668,1,2030,R-0009,0,Alma - Blair Transmission Project,Northern Route Option,2028,Permitted / Approved,route options: shortest end-to-end path
+900000001,345,0,-101.53145,31.765968,-102.223219,31.153619,94.525,0,existing,R-0032,0,Bearkat - North McCamey - Sand Lake Transmsission Line Addition, ,2026,In Service / Energized,1 intermediate substation(s); split into 2 lines
+900000002,345,0,-102.223219,31.153619,-103.464183,31.510254,124.186,0,existing,R-0032,1,Bearkat - North McCamey - Sand Lake Transmsission Line Addition, ,2026,In Service / Energized,1 intermediate substation(s); split into 2 lines
+900000003,345,0,-94.609473,37.332257,-95.687443,38.243155,151.37,1,2030,R-0049,0,Blackberry - Wolf Creek 345 kV, ,2025,Construction,
+900000004,500,0,-119.61741,45.84671,-116.663043,43.350327,472.698,1,2030,R-0053,0,Boardman to Hemingway, ,2027,Construction,
+900000005,230,0,-77.503012,38.744048,-77.507383,38.732736,1.874,1,2030,R-0072,0,Cannon Branch - Winters Branch 230 kV Line Extension, ,2026,Construction,
+900000006,345,0,-98.526909,27.267635,-99.411772,27.327535,97.378,1,2030,R-0084,0,Cenizo to Cruce: Construct New 345 kV Double Circuit Line, ,2026,Construction,
+900000007,345,0,-104.410314,38.344194,-104.185448,38.390674,24.295,1,2030,R-0117,0,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000008,345,0,-104.185448,38.390674,-102.401642,38.352795,179.708,1,2030,R-0117,1,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000009,345,0,-104.185448,38.390674,-104.185571,38.408226,1.968,1,2030,R-0117,2,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000010,345,0,-102.401642,38.352795,-102.502605,38.998446,93.529,1,2030,R-0117,3,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000011,345,0,-102.502605,38.998446,-103.720722,40.146128,227.833,1,2030,R-0117,4,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000012,345,0,-103.720722,40.146128,-104.873888,40.243315,119.972,1,2030,R-0117,5,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000013,345,0,-104.185571,38.408226,-104.70276,39.633574,195.988,1,2030,R-0117,6,Colorado's Power Pathway, ,2027,Construction,1 T-junction(s); 4 intermediate substation(s); split into 7 lines
+900000014,345,0,-69.556566,44.296994,-69.695438,43.953587,39.856,1,2030,R-0135,0,Coopers Mills to Maine Yankee 345 kV line, ,2025,Construction,
+900000015,345,0,-103.2734,33.90554,-103.310085,32.731904,145.342,0,existing,R-0140,0,Crossroads - Hobbs - Roadrunner, ,2026,In Service / Energized,1 intermediate substation(s); split into 2 lines
+900000016,345,0,-103.310085,32.731904,-103.5323,32.21183,71.445,0,existing,R-0140,1,Crossroads - Hobbs - Roadrunner, ,2026,In Service / Energized,1 intermediate substation(s); split into 2 lines
+900000017,345,0,-98.737119,26.457828,-98.526909,27.267635,109.309,1,2030,R-0141,0,Cruce to Del Sol: Construct New 345 kV Double Circuit Line, ,2026,Construction,
+900000018,345,0,-98.526909,27.267635,-98.016124,27.249895,62.509,1,2030,R-0142,0,Cruce to Reforzar: Construct New 345 kV Double Circuit Line, ,2026,Construction,
+900000019,345,0,-98.737119,26.457828,-98.397117,26.21786,58.697,1,2030,R-0151,0,Del Sol to Frontera: Build New 345 kV Double Circuit Line, ,2026,Construction,
+900000020,230,0,-102.478995,38.209954,-102.242009,39.330792,129.224,0,existing,R-0159,0,Eastern Colorado Transmission Expansion,Burlington - Lamar 230 kV,2028,Complete,
+900000021,525,0,-119.131387,39.130645,-115.329875,36.334617,514.051,1,2030,R-0197,0,Greenlink West, ,2027,Construction,1 intermediate substation(s); split into 2 lines
+900000022,525,0,-115.329875,36.334617,-114.908988,36.429345,53.68,1,2030,R-0197,1,Greenlink West, ,2027,Construction,1 intermediate substation(s); split into 2 lines
+900000023,345,0,-91.184469,44.286284,-89.964305,44.491272,111.302,1,2030,R-0202,0,Grid Forward Central Wisconsin Transmission Line Project,New build,2030,Permitted / Approved,4 unconnected pieces joined
+900000024,230,0,-74.245076,40.906777,-74.217586,40.867238,4.988,1,2030,R-0220,0,Jackson Road to Cedar Grove 230 kV Line, ,2028,Construction,
+900000025,230,0,-76.71204,37.948478,-76.91199,37.420167,66.931,1,2030,R-0240,0,Lanexa - Northern Neck 230 kV Install Second Circuit, ,2025,Construction,
+900000026,345,0,-102.848073,48.399607,-101.317508,47.282703,251.598,1,2030,R-0245,0,Leland Olds Station to Tande, ,2026,Construction,
+900000027,345,0,-84.78513,42.685617,-84.830109,43.21083,63.287,1,2030,R-0255,0,LRTP 18: Oneida - Nelson Rd., ,2030,Permitted / Approved,
+900000028,345,0,-70.186043,44.141112,-70.182749,44.157284,1.822,1,2030,R-0300,0,Merrill Road to Larrabee Road, ,2025,Construction,
+900000029,230,0,-119.782589,46.620559,-119.335974,46.479848,37.731,0,existing,R-0302,0,Midway - Ashe 230kV Transmission Line, ,2025,Complete,
+900000030,345,0,-98.02714,35.30064,-97.511385,35.274444,56.606,1,2030,R-0305,0,Minco - Pleasant Valley - Draper 345 kV, ,2025,Construction,1 intermediate substation(s); split into 2 lines
+900000031,345,0,-97.511385,35.274444,-97.329065,35.331981,21.284,1,2030,R-0305,1,Minco - Pleasant Valley - Draper 345 kV, ,2025,Construction,1 intermediate substation(s); split into 2 lines
+900000032,345,0,-93.898066,45.374852,-95.749709,44.230548,273.82,1,2030,R-0309,0,MN Energy Connection Route Options, ,2028,Permitted / Approved,4 T-junction(s); 1 intermediate substation(s); route options: shortest end-to-end path
+900000033,69,0,-86.088928,40.042631,-86.090947,40.069349,4.128,0,existing,R-0331,0,Noblesville - Westfield Reliability Projects,Northern Segment,2026,Complete,
+900000034,69,0,-86.088928,40.042631,-86.109009,40.033181,2.886,0,existing,R-0332,0,Noblesville - Westfield Reliability Projects,Southern Segment,2026,Complete,
+900000035,230,0,-81.21391,28.41648,-81.17816,28.224147,33.144,1,2030,R-0367,0,Orlando St. Cloud Resiliency Connection, ,2025,Construction,
+900000036,230,0,-82.026802,28.226723,-81.80763,28.054078,41.403,1,2030,R-0369,0,Osprey to Kathleen 230 kV Line, ,2025,Construction,
+900000037,230,0,-105.779465,42.861651,-103.942528,41.819513,397.932,1,2030,R-0388,0,Ready Wyoming, ,2025,Construction,
+900000038,500,0,-111.561796,32.870178,-105.812968,34.551131,855.879,1,2030,R-0474,0,RioSol, ,2028,Permitted / Approved,2 unconnected pieces joined
+900000039,230,0,-117.541983,34.00421,-117.445649,33.965573,14.949,1,2030,R-0475,0,Riverside Transmission Reliability Project, ,2028,Construction,
+900000040,345,0,-97.194218,33.052729,-97.475513,33.038243,26.159,1,2030,R-0478,0,Roanoke Area Upgrades, ,2026,Construction,
+900000041,230,0,-75.342996,43.761465,-75.349263,43.765308,0.739,1,2030,R-0503,0,Smart Path Connect,Rector Road/Chases Lake - Austin Road,2025,Construction,
+900000042,345,0,-97.05569,36.447858,-96.223601,36.160112,123.083,0,existing,R-0514,0,Sooner - Wekiwa 345 kV, ,2025,Complete,
+900000043,230,0,-78.141082,36.886497,-78.104011,36.737879,17.84,1,2030,R-0515,0,South Hill 230 kV Project, ,2025,Construction,1 T-junction(s); 1 intermediate substation(s); split into 4 lines
+900000044,230,0,-78.104011,36.737879,-78.089693,36.728459,1.655,1,2030,R-0515,1,South Hill 230 kV Project, ,2025,Construction,1 T-junction(s); 1 intermediate substation(s); split into 4 lines
+900000045,230,0,-78.089693,36.728459,-78.067521,36.704856,4.503,1,2030,R-0515,2,South Hill 230 kV Project, ,2025,Construction,1 T-junction(s); 1 intermediate substation(s); split into 4 lines
+900000046,230,0,-78.089693,36.728459,-78.129292,36.706273,5.076,1,2030,R-0515,3,South Hill 230 kV Project, ,2025,Construction,1 T-junction(s); 1 intermediate substation(s); split into 4 lines
+900000047,345,0,-108.600114,32.402482,-106.848269,32.11406,173.426,1,2030,R-0520,0,Southline Transmission Project,Phase 2 New Build,2028,Permitted / Approved,2 intermediate substation(s); 1 short dead end(s) dropped; split into 2 lines
+900000048,345,0,-106.848269,32.11406,-106.926762,32.0753,8.547,1,2030,R-0520,1,Southline Transmission Project,Phase 2 New Build,2028,Permitted / Approved,2 intermediate substation(s); 1 short dead end(s) dropped; split into 2 lines
+900000049,345,0,-109.893768,32.060138,-108.602806,32.403794,169.805,1,2030,R-0521,0,Southline Transmission Project,Phase 1 New Build,2028,Permitted / Approved,
+900000050,500,0,-115.166921,39.357269,-114.425735,42.83462,454.571,1,2030,R-0522,0,Southwest Intertie Project (SWIP) North, ,2027,Under Construction,
+900000051,230,0,-81.809053,27.224525,-81.661974,27.210897,15.961,1,2030,R-0530,0,Sweatt - Whidden Transmission Line, ,2026,Construction,3 intermediate substation(s); split into 4 lines
+900000052,230,0,-81.661974,27.210897,-81.070351,27.236943,60.027,1,2030,R-0530,1,Sweatt - Whidden Transmission Line, ,2026,Construction,3 intermediate substation(s); split into 4 lines
+900000053,230,0,-81.070351,27.236943,-81.029694,27.389775,19.634,1,2030,R-0530,2,Sweatt - Whidden Transmission Line, ,2026,Construction,3 intermediate substation(s); split into 4 lines
+900000054,230,0,-81.029694,27.389775,-80.793195,27.448378,33.938,1,2030,R-0530,3,Sweatt - Whidden Transmission Line, ,2026,Construction,3 intermediate substation(s); split into 4 lines
+900000055,500,0,-112.615045,39.545765,-114.830345,36.482508,448.901,1,2030,R-0540,0,TransWest Express,500 AC,2029,Construction,1 intermediate substation(s); split into 2 lines
+900000056,500,0,-114.830345,36.482508,-115.00864,35.797045,84.895,1,2030,R-0540,1,TransWest Express,500 AC,2029,Construction,1 intermediate substation(s); split into 2 lines
+900000057,230,0,-77.236891,38.932028,-77.243247,38.925824,0.896,1,2030,R-0544,0,Tysons - Springhill 230 kV, ,2027,Construction,
+900000058,345,0,-95.966489,40.94896,-96.171637,41.09935,38.174,1,2030,R-0595,0,S3454 - S3740 345 kV, ,2026,Construction,
+900000059,345,0,-119.717637,39.455563,-119.153246,39.132558,75.447,1,2030,R-0728,0,Greenlink West,Ft Churchill to Reno Area 345 kV Reinforcement (Ft Churchill - Mira Loma 345 kV),2027,Construction,
+900000060,345,0,-119.439275,39.495294,-119.153242,39.133031,63.523,1,2030,R-0729,0,Greenlink West,Ft Churchill to Reno Area 345 kV Reinforcement (Ft Churchill - Comstock 345 kV),2027,Construction,
+900000061,345,0,-103.950238,31.579616,-103.794337,31.261849,43.549,1,2030,R-0747,0,Dry Lake - Faulkner 345 kV, ,2028,Permitted / Approved,

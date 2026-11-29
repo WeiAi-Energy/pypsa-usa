@@ -49,6 +49,7 @@ model-network-schema
 :hidden:
 
 data-transmission
+data-planned-transmission
 data-demand
 data-generators
 data-costs

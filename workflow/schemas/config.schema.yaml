@@ -114,6 +114,16 @@ properties:
       aggregate:
         description: Pre-aggregation map; null means "no aggregation".
         type: [object, "null"]
+      planned_transmission:
+        description: >
+          Planned AC lines and DC links added to the HIFLD grid (transmission_network
+          hifld), from scripts/prepare_ogf_planned_transmission.py.
+        type: object
+        additionalProperties: false
+        properties:
+          enable: {type: boolean}
+          ac_lines: {type: string}
+          dc_lines: {type: string}
 
   enable:
     type: object

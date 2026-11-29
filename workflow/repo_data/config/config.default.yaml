@@ -74,7 +74,7 @@ scenario:
   planning_horizons: [2030, 2035, 2040]  # investment-period years (2018-2023 | 2030 | 2040 | 2050)
   clusters: [3072]                         # final cluster count; plain integer keeps renewable resource zones (== m); suffix s / a / c or "all"
   simpl: [county]                            # pre-clustering kmeans granularity; alphanumeric or "all"
-  ll: [{2030: v1.05, 2035: v1.1, 2040: v1.15}]                             # line-limit scenario; v|c + number/opt/all (e.g. v1.0, copt), or per period {2040: v1.1, 2050: v1.2}
+  ll: [{2040: v1.07}]                  # 2030 and 2035 build no new lines (model_topology.planned_transmission sets the 2030 grid); line-limit scenario; v|c + number/opt/all (e.g. v1.0, copt), or per period {2040: v1.1, 2050: v1.2}
   opts: [TCT-RPS-ERM-6h]                         # dash/plus-separated options string (REM = renewable-energy mix, 3h = 3-hour temporal resolution)
   sector: ""                             # sector-coupling; "" (electricity-only) | E | G | E-G
 
@@ -98,6 +98,22 @@ model_topology:
     # reeds_state: ['CA']                #   restrict by state code(s)
     # reeds_ba: []                       #   restrict by balancing authority
   aggregate: {}                          # pre-aggregate buses; eligible keys: reeds_zone | trans_reg
+  # Planned lines added to the HIFLD grid as existing lines (transmission_network: hifld).
+  # The tables come from scripts/prepare_ogf_planned_transmission.py. Enabling it also
+  # keeps the grid fragments that hold a planned line, which build_hifld_grid otherwise
+  # drops (a planned line need not touch the main grid at the substation level); only
+  # simpl: county runs are meant for it.
+  # Tiers by OGF status: built since 2024 -> today's grid; under construction or permitted
+  # -> added at full capacity as the grid of 2030; in permitting -> DC links at zero
+  # capacity for the optimisation to build (AC left out). Meant with an ll that starts
+  # after 2030 (e.g. {2040: v1.1}): 2030 then builds no new lines, and the ll factor
+  # applies to the 2030 grid. Reconductoring, DLR and SSSCs keep their own switches.
+  # It changes the base line ids, so per-line rating files (lines.dynamic_line_rating,
+  # lines.reconductoring / lines.dlr) must be built for it.
+  planned_transmission:
+    enable: true
+    ac_lines: repo_data/OurGridFuture_PlannedTransmissionProjects_Oct2026/OGF_planned_ac_lines.csv
+    dc_lines: repo_data/OurGridFuture_PlannedTransmissionProjects_Oct2026/OGF_planned_dclines.csv
     # trans_grp: []                      # (empty mapping = no aggregation; the only
     # reeds_zone: []                     #  consumer is a truthiness check in cluster_network)
 

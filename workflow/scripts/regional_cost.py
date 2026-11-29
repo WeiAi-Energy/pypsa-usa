@@ -75,6 +75,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from constants import PLANNED_LINE_COL
 
 logger = logging.getLogger(__name__)
 
@@ -107,9 +108,10 @@ REFERENCE_VOLTAGE_KV = 500.0
 #: USD per MW per great-circle km, already region- and voltage-resolved.
 BRANCH_CAPEX_COL = "capex_overnight_per_mw_km"
 
-#: pypsa clustering strategy for :data:`BRANCH_CAPEX_COL`. Without it pypsa's
-#: default "consense" strategy raises as soon as two merged lines differ.
-LINE_CAPEX_STRATEGIES = {BRANCH_CAPEX_COL: "capacity_weighted_average"}
+#: pypsa clustering strategies for :data:`BRANCH_CAPEX_COL` and the planned capacity
+#: (summed like ``s_nom``). Without them pypsa's default "consense" strategy raises as
+#: soon as two merged lines differ. Every line clustering step uses this mapping.
+LINE_CAPEX_STRATEGIES = {BRANCH_CAPEX_COL: "capacity_weighted_average", PLANNED_LINE_COL: "sum"}
 
 #: Link carriers priced as transmission corridors.
 TRANSMISSION_LINK_CARRIERS = ("AC", "DC")

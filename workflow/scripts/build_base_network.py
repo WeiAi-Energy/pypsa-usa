@@ -10,7 +10,14 @@ import pypsa
 from _helpers import configure_logging, log_network_schema
 from build_bus_population import assign_load_weight, load_county_population
 from build_shapes import load_na_shapes
-from constants import FWD_SUFFIX, REC_TRADING_ZONE_MAPPER, REV_SUFFIX, STATE_2_CODE
+from constants import (
+    FWD_SUFFIX,
+    PLANNED_LINE_COL,
+    PLANNED_LINK_COL,
+    REC_TRADING_ZONE_MAPPER,
+    REV_SUFFIX,
+    STATE_2_CODE,
+)
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry import Polygon
@@ -117,6 +124,15 @@ def add_branches_from_file(n: pypsa.Network, fn_branches: str) -> pypsa.Network:
             carrier="AC",
             underwater_fraction=0.0,
         )
+    if "planned" in branches:
+        # planned capacity (MW) of each line, summed when lines are clustered, so the
+        # transmission limits can tell planned capacity from today's
+        lines = branches.query("branch_device_type == 'Line'")
+        n.lines[PLANNED_LINE_COL] = 0.0
+        n.lines.loc[lines.index.astype(str), PLANNED_LINE_COL] = (lines.rateA * lines.planned).to_numpy()
+        logger.info(
+            f"{int(lines.planned.sum())} planned line(s), {n.lines[PLANNED_LINE_COL].sum():.0f} MW in {PLANNED_LINE_COL}.",
+        )
     return n
 
 
@@ -161,6 +177,13 @@ def add_dclines_from_file(n: pypsa.Network, fn_dclines: str) -> pypsa.Network:
         carrier="DC",
         underwater_fraction=0.0,  # DC line in bay is underwater, but does network have this line?
     )
+
+    if "planned" in dclines:
+        planned = (dclines.Pt * dclines.planned).to_numpy()
+        n.links[PLANNED_LINK_COL] = 0.0
+        for suffix in (FWD_SUFFIX, REV_SUFFIX):
+            n.links.loc[dclines.index.astype(str) + suffix, PLANNED_LINK_COL] = planned
+        logger.info(f"{int(dclines.planned.sum())} planned dc-line(s), {planned.sum():.0f} MW each way.")
 
     return n
 
