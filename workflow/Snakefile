@@ -13,6 +13,13 @@ from itertools import chain
 from pathlib import Path
 import pandas as pd
 
+# Coordinate transformations without PROJ's network grids, for every job. The conda
+# activation of `proj` sets PROJ_NETWORK=ON when proj-data is not installed; PROJ then
+# downloads and caches datum-shift grids, and e.g. NAD83 county shapes move by ~0.3 m
+# depending on that cache, which reassigned a substation on the TX/OK border to another
+# county (3072 vs 3071 county buses) between two builds of the same code.
+os.environ["PROJ_NETWORK"] = "OFF"
+
 FIGURES_MAPS = [
     "capacity_map_base.pdf",
     "capacity_map_optimized.pdf",
