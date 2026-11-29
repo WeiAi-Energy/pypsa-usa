@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- **`solving: options: noisy_costs` defaults to `true`**, adding small random noise to
+  costs to break ties between equivalent solutions.
+
 - **`solver_options: gurobi-default` uses `ScaleFlag: 2`** (geometric scaling), which
   needed about 10 % less barrier work than `ScaleFlag: 1` on the 3072-county test case.
 
