@@ -63,6 +63,7 @@ def add_technology_capacity_target_constraints(n, config):
         return
 
     model_horizon = get_model_horizon(n.model)
+    added = {"min": 0, "max": 0}
 
     for _, target in tct_data.iterrows():
         # pandas 3 infers a str row when most columns are strings; "max"/"min" get numbers below
@@ -191,7 +192,8 @@ def add_technology_capacity_target_constraints(n, config):
                 name=f"GlobalConstraint-{target.name}_{target.planning_horizon}_min",
             )
 
-            logger.info(
+            added["min"] += 1
+            logger.debug(
                 f"Adding TCT Constraint: Name: {target.name}, Planning Horizon: {target.planning_horizon}, Region: {target.region}, Carrier: {target.carrier}, Min Value: {target['min']}, Min Value Adj: {rhs}",
             )
 
@@ -218,9 +220,16 @@ def add_technology_capacity_target_constraints(n, config):
                 name=f"GlobalConstraint-{target.name}_{target.planning_horizon}_max",
             )
 
-            logger.info(
+            added["max"] += 1
+            logger.debug(
                 f"Adding TCT Constraint: Name: {target.name}, Planning Horizon: {target.planning_horizon}, Region: {target.region}, Carrier: {target.carrier}, Max Value: {target['max']}, Max Value Adj: {rhs}",
             )
+
+    # one line per model; each constraint is logged at DEBUG
+    logger.info(
+        f"Added {added['min'] + added['max']} TCT constraints ({added['min']} min, {added['max']} max) "
+        f"from {len(tct_data)} targets.",
+    )
 
 
 def apply_forced_retirements(n, planning_horizon, config):
