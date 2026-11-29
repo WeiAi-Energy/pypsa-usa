@@ -93,6 +93,26 @@ def plot_geojson(
     return plot_path
 
 
+# Longest log message written in full: longer ones (e.g. PyPSA warnings that list every
+# affected asset by name, ~250 kB on a county network) are cut to this many characters
+MAX_LOG_MESSAGE_LENGTH = 2000
+
+
+class TruncateLongMessages(logging.Filter):
+    """Cut log messages longer than ``max_length`` characters, noting how much was left out."""
+
+    def __init__(self, max_length: int = MAX_LOG_MESSAGE_LENGTH):
+        super().__init__()
+        self.max_length = max_length
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if len(message) > self.max_length:
+            record.msg = f"{message[: self.max_length]} ... [{len(message) - self.max_length:,} more characters]"
+            record.args = None
+        return True
+
+
 def configure_logging(snakemake, skip_handlers=False):
     """
     Configure the basic behaviour for the logging module.
@@ -135,6 +155,10 @@ def configure_logging(snakemake, skip_handlers=False):
             },
         )
     logging.basicConfig(**kwargs)
+    # on the handlers, so that it applies to the records of every logger (pypsa, linopy, ...)
+    for handler in logging.getLogger().handlers:
+        if not any(isinstance(f, TruncateLongMessages) for f in handler.filters):
+            handler.addFilter(TruncateLongMessages())
 
 
 def log_network_schema(
