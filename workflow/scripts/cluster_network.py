@@ -1012,6 +1012,37 @@ def calibrate_tamu_transmission_capacity(
     )
 
 
+def check_ac_connectivity(n: pypsa.Network) -> pd.DataFrame:
+    """
+    Count the AC islands of each interconnection of the clustered network.
+
+    Islands are the connected components of the AC buses over lines and transformers
+    (``determine_network_topology``); DC links do not join them, offshore buses are left
+    out. With ``model_topology.planned_transmission`` the base grid keeps its fragments
+    and relies on the clustering to join them, so every interconnection should come out
+    as one island. Returns one row per island; logs a warning listing the buses of every
+    island but the largest.
+    """
+    n.determine_network_topology()
+    buses = n.buses[n.buses.carrier == "AC"]
+    if "substation_off" in buses:
+        buses = buses[~buses.substation_off.fillna(False).astype(bool)]
+    islands = (
+        buses.groupby([buses.interconnect.fillna("unknown"), buses.sub_network])
+        .apply(lambda g: pd.Series({"buses": len(g), "members": ", ".join(map(str, g.index[:10]))}))
+        .sort_values("buses", ascending=False)
+    )
+    for interconnect, group in islands.groupby(level=0, sort=False):
+        if len(group) == 1:
+            logger.info(f"AC connectivity: {interconnect} is one island ({int(group.buses.iat[0])} buses).")
+        else:
+            logger.warning(
+                f"AC connectivity: {interconnect} has {len(group)} islands; the largest has "
+                f"{int(group.buses.iat[0])} buses, the others:\n{group.iloc[1:].to_string()}",
+            )
+    return islands
+
+
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from _helpers import mock_snakemake
@@ -1319,6 +1350,8 @@ if __name__ == "__main__":
     clustering.n.set_investment_periods(
         periods=snakemake.params.planning_horizons,
     )
+
+    check_ac_connectivity(clustering.n)
 
     log_network_schema(clustering.n, stage="exit", baseline=schema_entry)
     clustering.n.export_to_netcdf(snakemake.output.network)
