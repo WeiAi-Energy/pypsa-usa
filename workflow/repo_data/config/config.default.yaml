@@ -347,7 +347,7 @@ lines:
     max_length: 100                        # km; longer base lines are voltage/stability limited and are not reconductored (null = no limit)
   dlr:
     enable: true                           # true = DLR may be invested in on top of the static ratings; false = static ratings (slr) only
-    capex: 80000                           # USD per circuit-mile
+    capex: 50000                           # USD per circuit-mile
     lifetime: 20                           # years, as sssc
     wacc_real: 0.036                       # as sssc
     fom_fraction: 0.015                    # as sssc

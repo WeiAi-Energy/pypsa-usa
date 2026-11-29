@@ -14,7 +14,7 @@ reconductoring,,,"Reconductoring of the base lines of each model line, by voltag
 -- max_length,km,float,"Base lines longer than this are limited by voltage or stability rather than heat and cannot be reconductored; their share of a class keeps its conductors (default 100, ``null`` = no limit)."
 dlr,,,"Investment in dynamic line rating on top of the static ratings. With ``enable: false`` lines run at their static ratings only. The hourly static ratings ``data/slr_2012.csv`` and dynamic ratings ``data/dlr_2012.csv`` (Zenodo record 24452558, one column per base-network line, ~3.6 GB each) are aggregated onto the model branches by s_nom-weighted mean; lines always get ``s_max_pu = N1_derate * slr`` per hour (AC links of a transport model ``p_max_pu * slr``), other setups the static ``N1_derate``. Per class and period the optimisation chooses the shares with DLR on original and on reconductored conductors, and the DLR capacity of new build. DLR adds ``N1_derate * (min(dlr, 1.3) - slr)`` of the equipped capacity to the line's hourly limit (the gap may be negative) and does not count against ``lv``/``lc``. Results in ``dlr_capacity_opt`` and ``dlr_capacity_<period>_opt``."
 -- enable,--,bool,"Switch DLR investment on (default ``true``)."
--- capex,USD/mile,float,"DLR cost per circuit-mile (default 80,000)."
+-- capex,USD/mile,float,"DLR cost per circuit-mile (default 50,000)."
 -- lifetime,years,float,"Lifetime for the annuity (default 20, as ``sssc``)."
 -- wacc_real,--,float,"Real discount rate for the annuity (default 0.036, as ``sssc``)."
 -- fom_fraction,--,float,"Fixed O&M per year as a share of capex (default 0.015, as ``sssc``)."
