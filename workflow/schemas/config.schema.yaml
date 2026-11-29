@@ -390,6 +390,7 @@ properties:
           cost_ratio:
             type: object
             additionalProperties: {type: number, minimum: 0}
+          max_length: {type: [number, "null"], exclusiveMinimum: 0}
       dlr:
         type: object
         additionalProperties: false

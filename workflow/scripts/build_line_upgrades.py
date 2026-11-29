@@ -6,11 +6,14 @@ grouped by voltage class ``v``. For each class (line, v) this writes
 
 - ``omega``: the class's share of the line's base capacity, so ``s_nom_class = omega * s_nom``
   of the model line;
-- ``uprate``: the capacity reconductoring the whole class adds, ``(alpha_v - 1) * s_nom_class``
-  (``lines.reconductoring.capacity_multiplier``);
+- ``reconductorable``: the share of ``s_nom_class`` in base lines no longer than
+  ``lines.reconductoring.max_length`` (km); longer lines are limited by voltage or
+  stability rather than heat, and reconductoring does not raise their capacity;
+- ``uprate``: the capacity reconductoring the whole class adds, ``(alpha_v - 1)`` times its
+  reconductorable capacity (``lines.reconductoring.capacity_multiplier``);
 - ``reconductor_cost``: the annual cost of reconductoring the whole class, line by line
   ``cost_ratio_v`` (``lines.reconductoring.cost_ratio``) times the cost of building that base
-  line new at its own voltage, route and (model) capacity;
+  line new at its own voltage, route and (model) capacity, over its reconductorable lines;
 - ``dlr_cost``: the annual cost of DLR on every circuit of the class, ``lines.dlr`` capex per
   mile times the class's circuit miles, annualised as SSSCs are;
 
@@ -241,22 +244,36 @@ def build_line_upgrades(
     s_line = lines.s_nom.reindex(members.line).to_numpy()
     members["capacity"] = members.share * s_line  # the base line's capacity in the model
     members["rebuild"] = cost_per_mw.reindex(members.base).to_numpy() * members.capacity
-    members["miles"] = base.length.reindex(members.base).to_numpy() / KM_PER_MILE
+    km = base.length.reindex(members.base).to_numpy()
+    members["miles"] = km / KM_PER_MILE
+    # lines longer than max_length are limited by voltage or stability, not by heat:
+    # reconductoring does not raise their capacity
+    max_length = reconductoring.get("max_length")
+    short = ~(km > float(max_length)) if max_length is not None else np.ones(len(members), dtype=bool)
+    members["reconductorable"] = members.capacity.where(short, 0.0)
+    members["rebuild"] = members.rebuild.where(short, 0.0)
     a_dlr = annual_factor(dlr["lifetime"], dlr["wacc_real"], dlr.get("fom_fraction", 0.0))
     grouped = members.groupby(["line", "v"])
     table = pd.DataFrame(
         {
             "omega": grouped.share.sum(),
             "s_nom_class": grouped.capacity.sum(),
+            "short": grouped.reconductorable.sum(),
             "rebuild": grouped.rebuild.sum(),
             "miles": grouped.miles.sum(),
         },
     )
     v = table.index.get_level_values("v")
-    table["uprate"] = (np.array([multiplier[x] for x in v]) - 1.0) * table.s_nom_class
+    table["reconductorable"] = (table.short / table.s_nom_class.where(table.s_nom_class > 0)).fillna(0.0)
+    table["uprate"] = (np.array([multiplier[x] for x in v]) - 1.0) * table.short
     table["reconductor_cost"] = np.array([ratio[x] for x in v]) * table.rebuild
     table["dlr_cost"] = a_dlr * float(dlr["capex"]) * table.miles
-    table = table.drop(columns="rebuild").rename_axis(["line", "v_nom"])
+    table = table.drop(columns=["rebuild", "short"]).rename_axis(["line", "v_nom"])
+    if max_length is not None:
+        logger.info(
+            f"{int((~short).sum())} of {len(members)} base lines are longer than {float(max_length):g} km "
+            "and cannot be reconductored.",
+        )
 
     # line data
     highest = table.reset_index().groupby("line").v_nom.max().reindex(lines.index)

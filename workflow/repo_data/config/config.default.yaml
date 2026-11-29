@@ -344,6 +344,7 @@ lines:
     enable: true
     capacity_multiplier: {69: 2.0, 138: 2.0, 230: 2.0, 345: 2.0, 500: 2.0, 765: 2.0}   # alpha_v: capacity after / before
     cost_ratio: {69: 0.25, 138: 0.25, 230: 0.25, 345: 0.25, 500: 0.25, 765: 0.25}      # cost / same line built new at its voltage
+    max_length: 100                        # km; longer base lines are voltage/stability limited and are not reconductored (null = no limit)
   dlr:
     enable: true                           # true = DLR may be invested in on top of the static ratings; false = static ratings (slr) only
     capex: 80000                           # USD per circuit-mile

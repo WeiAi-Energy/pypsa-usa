@@ -6,28 +6,31 @@ Each physical line of class ``v`` of line ``b`` is in one of four states: origin
 conductor, original conductor with DLR, reconductored, reconductored with DLR. The model
 keeps the shares of the states per class and investment period ``p``,
 
-- ``rho`` reconductored (``0 <= rho <= 1``),
+- ``rho`` reconductored (``0 <= rho <= phi``),
 - ``d_o`` original conductor with DLR, ``rho + d_o <= 1``,
 - ``d_r`` reconductored with DLR, ``d_r <= rho``,
 
-which, with the class taken as homogeneous, is the convex hull of every assignment of
-states to its lines. The model variables are the shares times ``S0`` (MW of the class at
-its existing rating), so that their coefficients are of order one. Reconductoring adds
-``W = (alpha_v - 1) S0`` MW per class (``S0`` its existing capacity) without changing the
-impedance: pypsa-bill's uprate of the line is
-``R_p = sum_v W rho_p`` (``s_nom_uprate``), the rest of the added capacity is new build
+where ``phi`` (``reconductorable``) is the share of the class in base lines no longer than
+``lines.reconductoring.max_length``: longer lines are limited by voltage or stability, so
+reconductoring does not raise their capacity, and they are only ever in the first two
+states. With the class taken as homogeneous otherwise, this is the convex hull of every
+assignment of states to its lines. The model variables are the shares times ``S0`` (MW of
+the class at its existing rating), so that their coefficients are of order one.
+Reconductoring the whole reconductorable share adds ``W = (alpha_v - 1) phi S0`` MW per
+class without changing the impedance: pypsa-bill's uprate of the line is
+``R_p = sum_v W rho_p / phi`` (``s_nom_uprate``), the rest of the added capacity is new build
 ``N_p = S_p - s0 - R_p``, and ``e_p <= N_p`` of it gets DLR. With the relative DLR gap
 ``Delta`` of each class (the same on new conductors) the flow limit of line ``b`` becomes
 
     |s_t| <= N1 * ( s_max_pu-part * S_p
                     + sum_v Delta_vt * y_vp + Delta_bt * e_p )
-    y_vp = S0_v * d_o_vp + (S0_v + W_v) * d_r_vp
+    y_vp = S0_v * d_o_vp + (S0_v + W_v / phi_v) * d_r_vp
 
 where ``s_max_pu`` (``N1 * slr``) already rates all of ``S_p`` at the static rating. With
 several periods the shares only change as single lines can: ``rho``, ``d_r``, ``d_o + d_r``
 and ``rho + d_o`` (the share still untouched, inverted) do not decrease, nor does ``e``.
 
-Costs, per period and as PyPSA weights investment: ``reconductor_cost * rho`` and
+Costs, per period and as PyPSA weights investment: ``reconductor_cost * rho / phi`` and
 ``dlr_cost * (d_o + d_r)`` per class, ``dlr_new_cost * e`` per line, less the
 ``capital_cost * R`` PyPSA charges for the uprate as part of ``s_nom``. Neither the
 uprate nor DLR counts against ``lv``/``lc`` limits (pypsa-bill) or ``s_nom_max``, which
@@ -89,6 +92,10 @@ class LineUpgrades:
         self.omega = self._grid(frame["omega"].fillna(0.0))
         # MW per unit share of a class, the unit of the share variables
         self.scale = self.s0.where(self.s0 > 0, 1.0)
+        # share of the class that can be reconductored (its lines up to max_length), and its MW
+        phi = frame["reconductorable"] if "reconductorable" in frame else pd.Series(1.0, index=grid)
+        self.reconductorable = self._grid(phi.fillna(0.0).clip(0.0, 1.0))
+        self.rscale = (self.scale * self.reconductorable).where(self.reconductorable > 0, self.scale)
         self.per_line = per_line.copy()
         self.per_line.index = self.per_line.index.astype(str)
         # gap per snapshot and (line, slot)
@@ -294,11 +301,19 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
     reconductorable = upratable | held
 
     grid = valid.expand_dims({DIM: period_index})
-    rho_mask = grid & xr.DataArray(reconductorable.to_numpy(), coords={"name": names}, dims="name")
-    # shares in MW of the class: rho * S0 etc.
+    has_uprate = data.uprate.sel(name=names) > 0
+    rho_mask = grid & has_uprate & xr.DataArray(reconductorable.to_numpy(), coords={"name": names}, dims="name")
+    # shares in MW of the class: rho * S0 etc.; at most the reconductorable share is reconductored
     scale = data.scale.sel(name=names)
+    rscale = data.rscale.sel(name=names)
     upper = scale.broadcast_like(grid)
-    rho = m.add_variables(lower=0, upper=upper, coords=grid.coords, name=f"{PREFIX}-rho", mask=rho_mask)
+    rho = m.add_variables(
+        lower=0,
+        upper=rscale.broadcast_like(grid),
+        coords=grid.coords,
+        name=f"{PREFIX}-rho",
+        mask=rho_mask,
+    )
     variables = {"rho": rho}
     if data.dlr:
         variables["d_o"] = m.add_variables(lower=0, upper=upper, coords=grid.coords, name=f"{PREFIX}-d_o", mask=grid)
@@ -308,7 +323,7 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
         variables["y"] = m.add_variables(lower=0, coords=grid.coords, name=f"{PREFIX}-y", mask=grid)
         s0, w = data.s0.sel(name=names), data.uprate.sel(name=names)
         m.add_constraints(
-            variables["y"] - s0 / scale * variables["d_o"] - (s0 / scale + w / scale) * variables["d_r"],
+            variables["y"] - s0 / scale * variables["d_o"] - (s0 / scale + w / rscale) * variables["d_r"],
             "=",
             0,
             name=f"{PREFIX}-y-definition",
@@ -326,7 +341,7 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
     for p, label in zip(periods, period_index):
         # uprate R_p = sum_v W rho_p
         uprate_parts, uprate_held = _capacity(n, names[reconductorable.to_numpy()], p, periods, UPRATE)
-        r_expr = (w / scale * rho.sel({DIM: label})).sum("slot")
+        r_expr = (w / rscale * rho.sel({DIM: label})).sum("slot")
         for i, (var, sub) in enumerate(uprate_parts):
             m.add_constraints(r_expr.sel(name=sub) - var.sel(name=sub), "=", 0, name=f"{PREFIX}-uprate-{label}-{i}")
         if not uprate_held.empty:
@@ -475,10 +490,11 @@ def _add_costs(n, data, variables, names, periods, period_index, reconductorable
     c = n.components["Line"]
     capital = pd.Series(c.periodized_cost.sel(name=names).to_numpy(), index=names)
     scale = data.scale.sel(name=names)
+    rscale = data.rscale.sel(name=names)
     terms = []
     for p, label in zip(periods, period_index):
         weight = xr.DataArray(weights[p].to_numpy(), coords={"name": names}, dims="name")
-        reconductor_cost = data.reconductor_cost.sel(name=names) / scale
+        reconductor_cost = data.reconductor_cost.sel(name=names) / rscale
         terms.append((weight * reconductor_cost * variables["rho"].sel({DIM: label})).sum())
         if "d_o" in variables:
             dlr_cost = data.dlr_cost.sel(name=names) / scale
@@ -546,8 +562,8 @@ def store_line_upgrades(n: pypsa.Network) -> None:
         suffix = "" if i == len(labels) - 1 else f"_{label}"
         rho = solution["rho"].sel({DIM: label}).fillna(0.0)
         names = pd.Index(rho.indexes["name"])
-        scale = data.scale.sel(name=names)
-        reconductored = (data.uprate.sel(name=names) / scale * rho).sum("slot").to_pandas()
+        rscale = data.rscale.sel(name=names)
+        reconductored = (data.uprate.sel(name=names) / rscale * rho).sum("slot").to_pandas()
         lines.loc[names, f"reconductored{suffix}_opt"] = reconductored
         if "y" in solution:
             dlr_mw = solution["y"].sel({DIM: label}).fillna(0.0).sum("slot").to_pandas()

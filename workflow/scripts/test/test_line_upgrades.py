@@ -49,7 +49,9 @@ def triangle(periods=(2030,), loads=None) -> pypsa.Network:
     return n
 
 
-def upgrade_data(n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa=1.0, uprate=100.0):
+def upgrade_data(
+    n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa=1.0, uprate=100.0, reconductorable=None
+):
     classes = pd.DataFrame(
         {
             "line": ["ac"],
@@ -62,6 +64,8 @@ def upgrade_data(n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa
             "dlr_cost": [dlr_cost],
         },
     ).set_index(["line", "v_nom"])
+    if reconductorable is not None:
+        classes["reconductorable"] = reconductorable
     per_line = pd.DataFrame({"v_new": [500.0], "kappa": [kappa], "dlr_new_cost": [dlr_new_cost]}, index=["ac"])
     hours = pd.date_range(f"{WEATHER_YEAR}-01-01", periods=48, freq="h", name="timestep")
     hourly = pd.DataFrame({"slr|ac|230": 1.0, "gap|ac|230": GAP}, index=hours)
@@ -205,6 +209,19 @@ def test_new_build_priced_at_v_new_and_cost_limits_rescaled():
     assert n.global_constraints.at["lc", "constant"] == pytest.approx(1.1 * 100.0 * 25.0)
     attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=False)  # applied once
     assert n.lines.at["ac", "capital_cost"] == pytest.approx(25.0)
+
+
+def test_long_lines_are_not_reconductored():
+    """Half of the class is in lines above max_length: reconductoring adds at most (alpha - 1) * 50 MW."""
+    n = triangle(loads={2030: 160.0})  # wants ~52 MW more on ac
+    volume_limit(n)
+    # alpha = 2 on the reconductorable half: W = 50 MW at cost 5 (as 10 for all 100 MW)
+    solve(n, reconductor=True, dlr=False, data={"uprate": 50.0, "reconductor_cost": 5.0, "reconductorable": 0.5})
+    lines = n.lines
+    assert lines.at["ac", "s_nom_uprate_max"] == pytest.approx(50.0)
+    assert lines.at["ac", "reconductored_opt"] == pytest.approx(50.0, abs=1e-6)
+    rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
+    assert rho == pytest.approx(50.0, abs=1e-6)  # the whole reconductorable share, phi * S0
 
 
 def test_upgrades_off_still_set_new_build_impedance_and_cost():

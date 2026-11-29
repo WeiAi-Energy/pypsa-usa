@@ -67,7 +67,7 @@ def build(setup, **kwargs):
         slr_file=slr_fn,
         dlr_file=dlr_fn,
         costs=costs,
-        reconductoring=RECONDUCTORING,
+        reconductoring=kwargs.pop("reconductoring", RECONDUCTORING),
         dlr=DLR,
         line_types=LINE_TYPES,
         year=YEAR,
@@ -143,3 +143,14 @@ def test_new_build_cost_factor_prices_new_circuits_at_v_new():
     assert factor["ab"] < 1.0  # the 138 kV share made the mix dearer than 345 kV circuits
     assert factor["cd"] == pytest.approx(1.0)  # one voltage, built at it
     assert factor["ef"] == 1.0  # no priced base line
+
+
+def test_lines_above_max_length_are_not_reconductored(setup):
+    table, _, _ = build(setup, reconductoring={**RECONDUCTORING, "max_length": 20.0})  # line 1 is 32 km
+    low, high = table.loc[("ab", 138.0)], table.loc[("ab", 345.0)]
+    assert low.reconductorable == pytest.approx(1.0)
+    assert low.uprate == pytest.approx(200.0)
+    assert high.reconductorable == pytest.approx(0.0)
+    assert high.uprate == pytest.approx(0.0)
+    assert high.reconductor_cost == pytest.approx(0.0)
+    assert high.dlr_cost > 0  # DLR is still possible on long lines
