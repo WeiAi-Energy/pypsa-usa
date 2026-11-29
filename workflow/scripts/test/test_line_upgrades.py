@@ -113,6 +113,8 @@ def test_reconductoring_takes_the_uprate_outside_the_volume_limit():
     # the share variables are in MW of the class (S0 = 100 MW, W = 100 MW)
     rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
     assert rho == pytest.approx(added, abs=1e-6)
+    # annualized reconductoring cost: 10 per class (S0 = 100 MW) times the share
+    assert lines.at["ac", "reconductor_cost_opt"] == pytest.approx(10.0 * added / 100.0, abs=1e-6)
 
 
 def test_share_variables_in_mw_of_the_class():
@@ -136,6 +138,7 @@ def test_dlr_widens_the_flow_limit():
     d_o = float(n.model[f"{PREFIX}-d_o"].solution.sel(name="ac").max())
     assert flow <= N1 * (100.0 + GAP * d_o) + 1e-6
     assert n.lines.at["ac", "dlr_capacity_opt"] == pytest.approx(d_o, abs=1e-6)
+    assert n.lines.at["ac", "dlr_cost_opt"] == pytest.approx(1.0 * d_o / 100.0, abs=1e-6)
 
 
 def test_dear_dlr_is_not_built():
@@ -255,6 +258,7 @@ def test_long_lines_are_not_reconductored():
     assert lines.at["ac", "reconductored_opt"] == pytest.approx(50.0, abs=1e-6)
     rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
     assert rho == pytest.approx(50.0, abs=1e-6)  # the whole reconductorable share, phi * S0
+    assert lines.at["ac", "reconductor_cost_opt"] == pytest.approx(5.0, abs=1e-6)
 
 
 def test_upgrades_off_still_set_new_build_impedance_and_cost():

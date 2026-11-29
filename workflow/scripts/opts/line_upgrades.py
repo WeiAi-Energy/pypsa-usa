@@ -600,15 +600,24 @@ def store_line_upgrades(n: pypsa.Network) -> None:
         suffix = "" if i == len(labels) - 1 else f"_{label}"
         rho = solution["rho"].sel({DIM: label}).fillna(0.0)
         names = pd.Index(rho.indexes["name"])
-        rscale = data.rscale.sel(name=names)
+        scale, rscale = data.scale.sel(name=names), data.rscale.sel(name=names)
         reconductored = (data.uprate.sel(name=names) / rscale * rho).sum("slot").to_pandas()
         lines.loc[names, f"reconductored{suffix}_opt"] = reconductored
+        # annualized investment of the period, as in the objective before its period weighting
+        cost = (data.reconductor_cost.sel(name=names) / rscale * rho).sum("slot").to_pandas()
+        lines.loc[names, f"reconductor_cost{suffix}_opt"] = cost
         if "y" in solution:
             dlr_mw = solution["y"].sel({DIM: label}).fillna(0.0).sum("slot").to_pandas()
+            # d_r is NaN where a class cannot be reconductored
+            shares = (solution["d_o"].fillna(0.0) + solution["d_r"].fillna(0.0)).sel({DIM: label})
+            dlr_cost = (data.dlr_cost.sel(name=names) / scale * shares.sel(name=names)).sum("slot").to_pandas()
             if "e" in solution:
                 e = solution["e"].sel({DIM: label}).fillna(0.0).to_pandas()
                 dlr_mw = dlr_mw.add(e, fill_value=0.0)
+                new_cost = data.per_line["dlr_new_cost"].reindex(e.index).fillna(0.0) * e
+                dlr_cost = dlr_cost.add(new_cost, fill_value=0.0)
             lines.loc[dlr_mw.index, f"dlr_capacity{suffix}_opt"] = dlr_mw
+            lines.loc[dlr_cost.index, f"dlr_cost{suffix}_opt"] = dlr_cost
     last = labels[-1]
     state = {"rho": solution["rho"].sel({DIM: last}).fillna(0.0)}
     if "d_o" in solution:
