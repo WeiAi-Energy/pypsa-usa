@@ -133,6 +133,325 @@ def statistics_with_staged_capacities(n: pypsa.Network, **kwargs) -> pd.DataFram
     return stats
 
 
+def transmission_investment(n: pypsa.Network) -> pd.DataFrame:
+    """
+    Transmission built by each investment period: new build, reconductoring, DLR and SSSC.
+
+    Capacities in MW (MVA for SSSC); costs annualized in USD/a, before the investment
+    period weighting of the objective. ``base`` is the line capacity before expansion.
+    New build is the added capacity that is not reconductoring. Reconductoring and DLR
+    costs need ``reconductor_cost*_opt``/``dlr_cost*_opt`` from solve_network
+    (``store_line_upgrades``); without them they are NaN.
+    """
+    periods = list(n.investment_periods) or [None]
+    lines = n.lines
+    base = lines["s_nom_upgrade_base"] if "s_nom_upgrade_base" in lines else lines["s_nom_min"]
+    dc = n.links[(n.links.carrier == "DC") & n.links.p_nom_extendable]
+    rows = {}
+    for i, period in enumerate(periods):
+        last = i == len(periods) - 1
+        suffix = "" if last or period is None else f"_{period}"
+        active = (
+            n.components["Line"].get_active_assets(investment_period=period)
+            if period is not None
+            else pd.Series(True, index=lines.index)
+        ).reindex(lines.index, fill_value=False)
+        lines_p = lines[active]
+        capacity = period_capacity(lines_p, "s_nom", period)
+        added = (capacity - base[active]).clip(lower=0.0)
+        uprate = lines_p.get(f"s_nom_uprate{suffix}_opt", pd.Series(0.0, index=lines_p.index)).fillna(0.0)
+        new = (added - uprate).clip(lower=0.0)
+
+        def column(name, default=float("nan"), frame=lines_p):
+            return frame[name].fillna(0.0) if name in frame else pd.Series(default, index=frame.index)
+
+        sssc = (
+            period_capacity(lines_p, "sssc_nom", period)
+            if "sssc_nom_opt" in lines_p
+            else pd.Series(0.0, index=lines_p.index)
+        ).fillna(0.0)
+        dc_new = (period_capacity(dc, "p_nom", period) - dc.p_nom_min).clip(lower=0.0) if not dc.empty else pd.Series()
+        rows[period] = {
+            "AC lines: base [MW]": base[active].sum(),
+            "AC lines: added [MW]": added.sum(),
+            "AC new build [MW]": new.sum(),
+            "AC new build [MW*km]": (new * lines_p.length).sum(),
+            "AC new build capex [USD/a]": (new * lines_p.capital_cost).sum(),
+            "Reconductoring [MW]": uprate.sum(),
+            "Reconductoring [lines]": int((uprate > 1.0).sum()),
+            "Reconductoring capex [USD/a]": column(f"reconductor_cost{suffix}_opt").sum(min_count=1),
+            "DLR [MW of lines]": column(f"dlr_capacity{suffix}_opt", 0.0).sum(),
+            "DLR [lines]": int((column(f"dlr_capacity{suffix}_opt", 0.0) > 1.0).sum()),
+            "DLR capex [USD/a]": column(f"dlr_cost{suffix}_opt").sum(min_count=1),
+            "SSSC [MVA]": sssc.sum(),
+            "SSSC [lines]": int((sssc > 1.0).sum()),
+            "SSSC capex [USD/a]": (
+                (sssc * lines_p.capital_cost_sssc).sum() if "capital_cost_sssc" in lines_p else float("nan")
+            ),
+            "HVDC new build [MW]": dc_new.sum(),
+            "HVDC new build capex [USD/a]": (dc_new * dc.capital_cost).sum() if not dc.empty else 0.0,
+        }
+        capex = [k for k in rows[period] if k.endswith("capex [USD/a]")]
+        rows[period]["Transmission capex [USD/a]"] = pd.Series([rows[period][k] for k in capex]).sum(min_count=1)
+        if period is not None and not n.investment_period_weightings.empty:
+            rows[period]["period objective weight"] = float(n.investment_period_weightings.objective[period])
+    return pd.DataFrame(rows).rename_axis(columns="period")
+
+
+###
+# SYSTEM COSTS PER INVESTMENT PERIOD, COST TYPE AND SEGMENT
+###
+
+COST_INDEX = ["period", "cost_type", "sector", "technology"]
+COST_COLUMNS = ["annual_cost", "years", "discount_weight", "undiscounted_cost", "discounted_cost", "in_objective"]
+TRANSMISSION_CARRIERS = ("AC", "DC")
+# (component, nominal attribute, dispatch series charged at marginal_cost)
+COST_COMPONENTS = [
+    ("Generator", "p_nom", "p"),
+    ("StorageUnit", "p_nom", "p_dispatch"),
+    ("Store", "e_nom", "p"),
+    ("Link", "p_nom", "p0"),
+]
+# further dispatch-dependent costs: (component, cost attribute, series)
+STORAGE_COSTS = [
+    ("StorageUnit", "marginal_cost_storage", "state_of_charge"),
+    ("StorageUnit", "spill_cost", "spill"),
+    ("Store", "marginal_cost_storage", "e"),
+]
+
+
+def _cost_periods(n: pypsa.Network) -> tuple[list, dict, dict]:
+    """Investment periods with their length in years and objective weight (discounting)."""
+    if n.investment_periods.empty:
+        return [None], {None: 1.0}, {None: 1.0}
+    weightings = n.investment_period_weightings
+    periods = list(n.investment_periods)
+    return periods, weightings["years"].astype(float).to_dict(), weightings["objective"].astype(float).to_dict()
+
+
+def _active_in(c, period) -> pd.Series:
+    if period is None:
+        return pd.Series(True, index=c.static.index)
+    return c.get_active_assets(investment_period=period).reindex(c.static.index, fill_value=False)
+
+
+def _pre_solve(static: pd.DataFrame, attr: str) -> pd.Series:
+    """Capacity before the optimisation: ``<attr>_initial`` where the myopic loop stashed it."""
+    return static[f"{attr}_initial"] if f"{attr}_initial" in static else static[attr]
+
+
+def _segment(c_name: str, carrier: pd.Series) -> pd.DataFrame:
+    """``sector`` and ``technology`` of each asset of component ``c_name``."""
+    carrier = carrier.astype(str)
+    if c_name == "Line":
+        sector = pd.Series("transmission", index=carrier.index)
+    elif c_name == "Link":
+        sector = pd.Series("conversion", index=carrier.index).mask(carrier.isin(TRANSMISSION_CARRIERS), "transmission")
+    elif c_name in ("StorageUnit", "Store"):
+        sector = pd.Series("storage", index=carrier.index)
+    else:
+        sector = carrier.map(lambda x: "load shedding" if x == "load" else "generation")
+    technology = carrier.replace({"DC": "HVDC", "AC": "AC link"}) if c_name == "Link" else carrier
+    return pd.DataFrame({"sector": sector, "technology": technology})
+
+
+def _rows(values: pd.Series, segment: pd.DataFrame, period, cost_type: str, in_objective) -> pd.DataFrame:
+    """Sum ``values`` (per asset) by segment into cost rows."""
+    frame = segment.reindex(values.index).assign(annual_cost=values.astype(float))
+    frame["in_objective"] = (
+        in_objective.reindex(values.index).fillna(False).astype(bool)
+        if isinstance(in_objective, pd.Series)
+        else bool(in_objective)
+    )
+    frame = frame[frame.annual_cost != 0]
+    if frame.empty:
+        return pd.DataFrame(columns=[*COST_INDEX, "annual_cost", "in_objective"])
+    grouped = frame.groupby(["sector", "technology", "in_objective"], as_index=False).annual_cost.sum()
+    return grouped.assign(period=period, cost_type=cost_type)
+
+
+def _line_investment(n: pypsa.Network, period, last: bool) -> list[pd.DataFrame]:
+    """
+    Annualized investment of AC lines in ``period``: new build, reconductoring, DLR and SSSC.
+
+    New build is the capacity above the line's capacity before expansion that is not
+    reconductoring, ``S_p - s0 - R_p``, at ``capital_cost`` (new circuits at the new-build
+    voltage). Reconductoring and DLR take the costs ``store_line_upgrades`` wrote per
+    period (DLR on original, reconductored and new conductors). SSSCs are charged at
+    ``capital_cost_sssc`` on their capacity of the period.
+    """
+    c = n.components["Line"]
+    lines = c.static
+    if lines.empty:
+        return []
+    suffix = "" if last or period is None else f"_{period}"
+    active = _active_in(c, period).astype(float)
+    base = lines["s_nom_upgrade_base"] if "s_nom_upgrade_base" in lines else lines["s_nom_min"]
+    capacity = period_capacity(lines, "s_nom", period)
+    uprate = lines.get(f"s_nom_uprate{suffix}_opt", pd.Series(0.0, index=lines.index)).fillna(0.0)
+    new_build = (capacity - base - uprate).clip(lower=0.0)
+
+    def column(name):
+        return lines[name].fillna(0.0) if name in lines else pd.Series(0.0, index=lines.index)
+
+    parts = {
+        "AC new build": new_build * lines.capital_cost,
+        "AC reconductoring": column(f"reconductor_cost{suffix}_opt"),
+        "AC DLR": column(f"dlr_cost{suffix}_opt"),
+    }
+    if "sssc_nom_opt" in lines and "capital_cost_sssc" in lines:
+        sssc = period_capacity(lines, "sssc_nom", period).fillna(0.0)
+        parts["SSSC"] = sssc * lines.capital_cost_sssc.fillna(0.0)
+    rows = []
+    for technology, values in parts.items():
+        total = float((values * active).sum())
+        if total != 0:
+            rows.append(
+                pd.DataFrame(
+                    {
+                        "period": [period],
+                        "cost_type": ["investment"],
+                        "sector": ["transmission"],
+                        "technology": [technology],
+                        "annual_cost": [total],
+                        "in_objective": [True],
+                    }
+                )
+            )
+    return rows
+
+
+def _asset_investment(n: pypsa.Network, period) -> list[pd.DataFrame]:
+    """
+    Annualized fixed costs of generators, storage and links in ``period``.
+
+    - ``investment``: capacity built by the optimisation (above the capacity before it) at
+      ``capital_cost``, i.e. annualized capex plus fixed O&M, in every period the asset is
+      active; transmission links (AC/DC) as HVDC new build.
+    - ``fixed O&M existing``: existing plants split off as ``"<name> existing"``, whose
+      ``capital_cost`` is their fixed O&M, on the capacity kept. ``in_objective`` is false
+      for those the optimisation cannot retire (a constant).
+
+    Other existing capacity is sunk and not counted: its ``capital_cost`` (annuity and fixed
+    O&M of a new plant) is not a cost of the scenario.
+    """
+    rows = []
+    for c_name, attr, _ in COST_COMPONENTS:
+        c = n.components[c_name]
+        static = c.static
+        if static.empty:
+            continue
+        active = _active_in(c, period).astype(float)
+        capacity = period_capacity(static, attr, period)
+        built = (capacity - _pre_solve(static, attr)).clip(lower=0.0)
+        segment = _segment(c_name, static.carrier)
+        cost = static.capital_cost.astype(float)
+        rows.append(_rows(built * cost * active, segment, period, "investment", True))
+        existing = static.index.str.contains(" existing", regex=False)
+        if existing.any():
+            kept = capacity[existing] * cost[existing] * active[existing]
+            retirable = static.loc[existing, f"{attr}_extendable"].astype(bool)
+            rows.append(_rows(kept, segment, period, "fixed O&M existing", retirable))
+    return rows
+
+
+def _dense(n: pypsa.Network, c_name: str, attr: str, columns: pd.Index) -> pd.DataFrame:
+    return n.get_switchable_as_dense(c_name, attr).reindex(columns=columns).fillna(0.0)
+
+
+def _variable_costs(n: pypsa.Network) -> list[pd.DataFrame]:
+    """
+    Variable costs per period: dispatch at ``marginal_cost`` (fuel, VOM, emission prices
+    folded into it), storage at ``marginal_cost_storage``, spill at ``spill_cost`` and
+    ``marginal_cost_quadratic``, each snapshot weighted by ``snapshot_weightings.objective``
+    as in the objective, so a period's sum is its annual cost.
+    """
+    weights = n.snapshot_weightings.objective
+    multi = isinstance(n.snapshots, pd.MultiIndex)
+    terms = []
+    for c_name, _, series in COST_COMPONENTS:
+        dispatch = n.components[c_name].dynamic.get(series)
+        if dispatch is None or dispatch.empty:
+            continue
+        cost = _dense(n, c_name, "marginal_cost", dispatch.columns) * dispatch
+        static = n.components[c_name].static
+        if "marginal_cost_quadratic" in static and (static.marginal_cost_quadratic != 0).any():
+            cost = cost + _dense(n, c_name, "marginal_cost_quadratic", dispatch.columns) * dispatch**2
+        terms.append((c_name, cost))
+    for c_name, attr, series in STORAGE_COSTS:
+        static = n.components[c_name].static
+        values = n.components[c_name].dynamic.get(series)
+        if static.empty or attr not in static or values is None or values.empty:
+            continue
+        terms.append((c_name, _dense(n, c_name, attr, values.columns) * values))
+    for c_name in ("Generator", "Link"):
+        static = n.components[c_name].static
+        if "committable" in static and static.committable.astype(bool).any():
+            logger.warning(f"Unit-commitment costs of committable {c_name}s are not in the cost table.")
+
+    rows = []
+    for c_name, cost in terms:
+        weighted = cost.mul(weights.reindex(cost.index), axis=0)
+        by_period = weighted.groupby(level=0).sum() if multi else weighted.sum().to_frame().T
+        segment = _segment(c_name, n.components[c_name].static.carrier)
+        for i, period in enumerate(by_period.index if multi else [None]):
+            rows.append(_rows(by_period.iloc[i], segment, period, "variable", True))
+    return rows
+
+
+def system_costs(n: pypsa.Network) -> pd.DataFrame:
+    """
+    Costs by investment period, cost type (investment, fixed O&M existing, variable), sector and technology.
+
+    Computed from the solved network, not from PyPSA's statistics. ``annual_cost`` is the
+    cost of one year of the period (USD of ``costs.dollar_year`` per year, capex
+    annualized); ``undiscounted_cost`` is that over the period's ``years``;
+    ``discounted_cost`` weights it by the period's ``discount_weight``, the objective
+    weighting of prepare_network (``social_discount_rate``, discounted to the first
+    period), so that the ``in_objective`` rows sum to the optimisation's objective (perfect
+    foresight). Transmission is split into AC new build, reconductoring, DLR, SSSC and
+    HVDC; under myopic foresight each period takes the columns its horizon wrote.
+    """
+    periods, years, weight = _cost_periods(n)
+    rows = []
+    for i, period in enumerate(periods):
+        rows.extend(_asset_investment(n, period))
+        rows.extend(_line_investment(n, period, last=i == len(periods) - 1))
+    rows.extend(_variable_costs(n))
+    rows = [r for r in rows if not r.empty]
+    if not rows:
+        return pd.DataFrame(columns=COST_INDEX + COST_COLUMNS)
+    table = pd.concat(rows, ignore_index=True)
+    table = table.groupby([*COST_INDEX, "in_objective"], as_index=False, dropna=False).annual_cost.sum()
+    table["years"] = [years[p] for p in table.period]
+    table["discount_weight"] = [weight[p] for p in table.period]
+    table["undiscounted_cost"] = table.annual_cost * table.years
+    table["discounted_cost"] = table.annual_cost * table.discount_weight
+    return table[COST_INDEX + COST_COLUMNS].sort_values(COST_INDEX).reset_index(drop=True)
+
+
+def log_cost_totals(n: pypsa.Network, costs: pd.DataFrame) -> None:
+    """
+    Log the discounted costs by cost type and sector, and their sum against the objective.
+
+    The ``in_objective`` rows of a perfect-foresight solve with the iterative transmission
+    expansion sum to ``n.objective``. Under myopic foresight ``n.objective`` is that of the
+    last horizon only; with ``skip_iterations`` it also holds today's extendable lines and
+    links at ``capital_cost``, which the table does not count.
+    """
+    if costs.empty:
+        return
+    totals = costs.groupby(["cost_type", "sector"]).discounted_cost.sum() / 1e9
+    logger.info("Discounted costs [bn USD]:\n" + totals.round(3).to_string())
+    total = float(costs.loc[costs.in_objective.astype(bool), "discounted_cost"].sum())
+    objective = getattr(n, "objective", None)
+    if objective:
+        logger.info(
+            f"Costs in the objective {total:,.0f} vs n.objective {objective:,.0f} "
+            f"({(total - objective) / abs(objective):+.2e} relative).",
+        )
+
+
 ###
 # ENERGY SUPLPY
 ###

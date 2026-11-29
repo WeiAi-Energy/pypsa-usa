@@ -62,6 +62,16 @@
   its new-build voltage apply with both switches off as well, so that they change the
   upgrades only; with DLR off the dynamic ratings are not read.
 
+- **System cost table** (`statistics/system_costs.csv` of `export_statistics`): costs per
+  investment period, cost type (`investment` of what the optimisation built, at annualized
+  capex plus fixed O&M; `fixed O&M existing` of the plants split off as `existing`;
+  `variable` dispatch costs), sector and technology, with transmission split into AC new
+  build, reconductoring, DLR, SSSC and HVDC. Computed from the solved network rather than
+  PyPSA's statistics, each row gives the annual cost, its undiscounted total over the
+  period and its discounted value with the objective's period weighting
+  (`social_discount_rate`, discounted to the first period); the `in_objective` rows sum to
+  the objective of a perfect-foresight solve.
+
 - **Temperature-dependent thermal derate replaces the EIA-860 seasonal derate**
   ([#850](https://github.com/PyPSA/pypsa-usa/issues/850)). Thermal units get
   `p_max_pu(t) = 1 - FOR(T_bus(t))`, with forced outage rate vs. temperature per prime

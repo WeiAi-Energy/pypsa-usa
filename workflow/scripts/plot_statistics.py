@@ -49,7 +49,10 @@ from summary import (
     get_generator_marginal_costs,
     get_node_emissions_timeseries,
     get_tech_emissions_timeseries,
+    log_cost_totals,
     statistics_with_staged_capacities,
+    system_costs,
+    transmission_investment,
 )
 
 logger = logging.getLogger(__name__)
@@ -1490,6 +1493,10 @@ if __name__ == "__main__":
         n.buses.to_csv(snakemake.output.buses)
         n.stores.to_csv(snakemake.output.stores)
         n.global_constraints.to_csv(snakemake.output.global_constraints)
+        transmission_investment(n).to_csv(snakemake.output.transmission_investment)
+        costs = system_costs(n)
+        costs.to_csv(snakemake.output.system_costs, index=False)
+        log_cost_totals(n, costs)
 
     if mode in ("plot", "all"):
         # Panel Plots

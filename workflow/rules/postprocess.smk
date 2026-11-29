@@ -80,6 +80,10 @@ rule export_statistics:
         + "{interconnect}/figures/s{simpl}_cluster_{clusters}/l{ll}_{opts}_{sector}/statistics/stores.csv",
         global_constraints=RESULTS
         + "{interconnect}/figures/s{simpl}_cluster_{clusters}/l{ll}_{opts}_{sector}/statistics/global_constraints.csv",
+        transmission_investment=RESULTS
+        + "{interconnect}/figures/s{simpl}_cluster_{clusters}/l{ll}_{opts}_{sector}/statistics/transmission_investment.csv",
+        system_costs=RESULTS
+        + "{interconnect}/figures/s{simpl}_cluster_{clusters}/l{ll}_{opts}_{sector}/statistics/system_costs.csv",
     log:
         LOGS
         + "plot_figures/{interconnect}_{simpl}_{clusters}_l{ll}_{opts}_{sector}_export_statistics.log",
