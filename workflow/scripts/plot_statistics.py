@@ -654,9 +654,11 @@ def plot_production_area(
 
 
 def plot_hourly_emissions(n: pypsa.Network, save: str, **wildcards) -> None:
-    """Plots snapshot emissions by technology."""
-    # get data
-    emissions = get_tech_emissions_timeseries(n).mul(1e-6)  # T -> MT
+    """Plots the emission rate of each snapshot by technology."""
+    # emissions of a snapshot are weighted by the hours it stands for, which differ between
+    # snapshots with representative periods: plot the rate instead, t -> kt/h
+    weights = n.snapshot_weightings.objective.reindex(n.snapshots)
+    emissions = get_tech_emissions_timeseries(n).div(weights, axis=0).mul(1e-3)
     zeros = emissions.columns[(np.abs(emissions) < 1e-7).all()]
     emissions = emissions.drop(columns=zeros)
 
@@ -673,8 +675,8 @@ def plot_hourly_emissions(n: pypsa.Network, save: str, **wildcards) -> None:
         )
 
     ax.legend(bbox_to_anchor=(1, 1), loc="upper left")
-    ax.set_title(create_title("Technology Emissions", **wildcards))
-    ax.set_ylabel("Emissions [MT]")
+    ax.set_title(create_title("Technology Emission Rate", **wildcards))
+    ax.set_ylabel("Emissions [kt/h]")
     fig.tight_layout()
 
     fig.savefig(save)
@@ -832,10 +834,17 @@ def plot_generator_data_panel(
         errorbar=errorbar,
     )
 
+    # yearly energy per MW over the first investment period, each snapshot weighted by the
+    # hours it stands for (nH averaging, representative periods)
     cf_profiles = n.get_switchable_as_dense("Generator", "p_max_pu")
-    fuel_costs = n.generators.marginal_cost * cf_profiles.sum()
-    n.generators["lcoe"] = (n.generators.capital_cost + fuel_costs) / cf_profiles.sum()
-    n.generators["cf"] = cf_profiles.mean()
+    weights = n.snapshot_weightings.generators
+    if isinstance(n.snapshots, pd.MultiIndex):
+        first = n.snapshots.get_level_values(0) == n.investment_periods[0]
+        cf_profiles, weights = cf_profiles.loc[first], weights.loc[first]
+    energy_per_mw = cf_profiles.mul(weights, axis=0).sum()
+    fuel_costs = n.generators.marginal_cost * energy_per_mw
+    n.generators["lcoe"] = (n.generators.capital_cost + fuel_costs) / energy_per_mw
+    n.generators["cf"] = energy_per_mw / weights.sum()
     lcoe_plot_df = n.generators.loc[
         n.generators.p_nom_extendable & ~n.generators.index.str.contains("existing"),
         :,
@@ -901,35 +910,52 @@ def plot_region_lmps(
     save: str,
     **wildcards,
 ) -> None:
-    """Plots a box plot of LMPs for each region."""
-    df_lmp = n.buses_t.marginal_price
-    df_long = pd.melt(
-        df_lmp.reset_index(),
-        id_vars=["timestep"],
-        var_name="bus",
-        value_name="lmp",
-    )
-    df_long["season"] = df_long["timestep"].dt.quarter
-    df_long["hour"] = df_long["timestep"].dt.hour
-    df_long = df_long.drop(columns="timestep")
-    df_long["region"] = df_long.bus.map(n.buses.country)
+    """
+    Box plot of LMPs for each region and investment period, weighted by the hours of each snapshot.
 
-    plt.figure(figsize=(10, 10))
+    Quartiles and whiskers (1.5 IQR) are weighted quantiles over buses and snapshots: with
+    nH averaging or representative periods each snapshot stands for a different number of
+    hours (a typical day for hundreds), which an unweighted box plot would ignore.
+    """
+    lmp = n.buses_t.marginal_price
+    # NERC regions where available: `country` holds one value per bus in clustered networks
+    region_attr = "nerc_reg" if "nerc_reg" in n.buses and n.buses.nerc_reg.astype(bool).any() else "country"
+    regions = n.buses[region_attr].reindex(lmp.columns)
+    weights = n.snapshot_weightings.generators.reindex(lmp.index)
+    periods = lmp.index.unique(level=0) if isinstance(lmp.index, pd.MultiIndex) else [None]
 
-    sns.boxplot(
-        df_long,
-        x="lmp",
-        y="region",
-        width=0.5,
-        fliersize=0.5,
-        linewidth=1,
-    )
+    def weighted_quantile(values, w, q):
+        order = np.argsort(values)
+        v, cw = values[order], np.cumsum(w[order])
+        return np.interp(q, (cw - 0.5 * w[order]) / cw[-1], v)
 
-    plt.title(create_title("LMPs by Region", **wildcards))
-    plt.xlabel("LMP [$/MWh]")
-    plt.ylabel("Region")
-    plt.tight_layout()
-    plt.savefig(save)
+    stats, labels = [], []
+    for region in sorted(regions.dropna().unique()):
+        cols = regions.index[regions == region]
+        for period in periods:
+            rows = lmp.index.get_level_values(0) == period if period is not None else slice(None)
+            values = lmp.loc[rows, cols].to_numpy()
+            w = np.repeat(weights[rows].to_numpy()[:, None], len(cols), axis=1)
+            ok = np.isfinite(values)
+            v, w = values[ok], w[ok]
+            if not len(v):
+                continue
+            q1, med, q3 = weighted_quantile(v, w, [0.25, 0.5, 0.75])
+            iqr = q3 - q1
+            inside = v[(v >= q1 - 1.5 * iqr) & (v <= q3 + 1.5 * iqr)]
+            stats.append({"med": med, "q1": q1, "q3": q3, "whislo": inside.min(), "whishi": inside.max(), "fliers": []})
+            labels.append(f"{region} {period}" if period is not None else str(region))
+
+    fig, ax = plt.subplots(figsize=(10, min(max(4, 0.35 * len(stats)), 60)))
+    if stats:
+        ax.bxp(stats, vert=False, showfliers=False, widths=0.5)
+        ax.set_yticks(range(1, len(labels) + 1), labels)
+
+    ax.set_title(create_title("LMPs by Region (weighted by hours)", **wildcards))
+    ax.set_xlabel("LMP [$/MWh]")
+    ax.set_ylabel("Region")
+    fig.tight_layout()
+    fig.savefig(save)
     plt.close()
 
 
@@ -1043,10 +1069,15 @@ def plot_renewable_capacity_factors(
 
             # Average capacity factor across all generators of this carrier
             cf_series = p_max_pu[valid_gens].mean(axis=1)
+            # hours each snapshot stands for (nH averaging, representative periods)
+            weights = n.snapshot_weightings.generators.loc[period_sns]
 
-            # Duration curve, sort values descending
-            cf_sorted = cf_series.sort_values(ascending=False).reset_index(drop=True)
-            cf_sorted.index = cf_sorted.index / len(cf_sorted) * 100
+            # Duration curve, sorted descending, over the share of hours of the year
+            order = cf_series.sort_values(ascending=False)
+            cf_sorted = pd.Series(
+                order.to_numpy(),
+                index=weights.reindex(order.index).cumsum().to_numpy() / weights.sum() * 100,
+            )
 
             ax_duration.plot(
                 cf_sorted.index,
@@ -1059,7 +1090,11 @@ def plot_renewable_capacity_factors(
             )
 
             # Monthly averages
-            cf_monthly = cf_series.groupby(cf_series.index.get_level_values(1).month).mean()
+            # all twelve months; representative periods may leave some out (no bar)
+            months = cf_series.index.get_level_values(1).month
+            cf_monthly = ((cf_series * weights).groupby(months).sum() / weights.groupby(months).sum()).reindex(
+                range(1, 13)
+            )
             monthly_data.append(
                 {
                     "period": period,
@@ -1139,21 +1174,14 @@ def plot_seasonal_generation(
     energy_mix = energy_mix.rename(columns=n.carriers.nice_name)
     energy_positive = energy_mix.clip(lower=0)
 
-    # Get snapshot weighting (hours per snapshot) for energy calculation
-    # Use the first weighting column (typically 'generators' or 'objective')
-    if hasattr(n.snapshot_weightings, "generators"):
-        hours_per_snapshot = n.snapshot_weightings.generators.iloc[0]
-    elif hasattr(n.snapshot_weightings, "objective"):
-        hours_per_snapshot = n.snapshot_weightings.objective.iloc[0]
-    else:
-        # Fallback: estimate from snapshot frequency
-        hours_per_snapshot = 1.0
-        if len(n.snapshots) > 1:
-            time_diff = n.snapshots.get_level_values(1)[1] - n.snapshots.get_level_values(1)[0]
-            hours_per_snapshot = time_diff.total_seconds() / 3600
+    # Hours each snapshot stands for: nH averaging, segments and representative periods
+    # weight snapshots differently, so energy is power times each snapshot's own weight.
+    # With representative periods a month's energy is that of the representative periods
+    # falling in it (each standing for the days of its cluster, from any month).
+    hours_per_snapshot = n.snapshot_weightings.generators
 
     # Get top technologies by total generation
-    total_gen = energy_positive.sum()
+    total_gen = energy_positive.mul(hours_per_snapshot, axis=0).sum()
     top_techs = total_gen[total_gen > total_gen.sum() * 0.02].sort_values(ascending=False).index.tolist()
 
     if not top_techs:
@@ -1210,10 +1238,11 @@ def plot_seasonal_generation(
 
             # Calculate total monthly energy: sum of power * hours, converted to TWh
             monthly_energy = (
-                gen_series.groupby(gen_series.index.get_level_values(1).month).sum()
-                * hours_per_snapshot
+                (gen_series * hours_per_snapshot.loc[period_sns])
+                .groupby(gen_series.index.get_level_values(1).month)
+                .sum()
                 / 1000  # convert to TWh
-            )
+            ).reindex(range(1, 13))  # all twelve months; representative periods may leave some out
             monthly_by_period[period] = monthly_energy
 
             if baseline_monthly is None:

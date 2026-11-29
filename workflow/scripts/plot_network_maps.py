@@ -605,9 +605,13 @@ def _bus_value_per_horizon(
         sub = series_t
     else:
         sub = series_t.loc[series_t.index.get_level_values(0) == horizon]
+    # each snapshot weighted by the hours it stands for (nH averaging, representative
+    # periods): the sum is energy, the mean a time average
+    weights = n.snapshot_weightings.generators.reindex(sub.index).fillna(0.0)
+    weighted = sub.mul(weights, axis=0).sum(axis=0)
     if aggregator == "sum":
-        return sub.sum(axis=0)
-    return sub.mean(axis=0)
+        return weighted
+    return weighted / weights.sum()
 
 
 def _plot_choropleth_on_ax(
