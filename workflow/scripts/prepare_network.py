@@ -561,18 +561,6 @@ if __name__ == "__main__":
     schema_entry = log_network_schema(n, stage="entry")
     num_years = n.snapshot_weightings.loc[n.investment_periods[0]].objective.sum() / HOURS_PER_YEAR
     costs = load_costs(snakemake.input.tech_costs, params.costs)
-    # Set Investment Period Year Weightings
-    # 'fillna(1)' needed if only one period
-    inv_per_time_weight = n.investment_periods.to_series().diff().shift(-1).ffill().fillna(1)
-    n.investment_period_weightings["years"] = inv_per_time_weight
-    # set Investment Period Objective weightings
-    social_discountrate = params.costs["social_discount_rate"]
-    objective_w = get_investment_weighting(
-        n.investment_period_weightings["years"],
-        social_discountrate,
-    )
-    n.investment_period_weightings["objective"] = objective_w
-
     set_line_s_max_pu(n, transport_model, params.lines["N1_derate"])
 
     # dlr (lines.dynamic_line_rating: true) or slr ratings, multiplied onto N1_derate;
@@ -601,6 +589,18 @@ if __name__ == "__main__":
     representative_meta = None
     if representative_periods_enabled(params.representative_periods):
         representative_meta = apply_representative_periods(n, params.representative_periods)
+
+    # Investment period weightings, after the temporal aggregation above: setting
+    # investment_periods on its copy of the network (average_every_nhours) resets them to 1
+    # 'fillna(1)' needed if only one period
+    inv_per_time_weight = n.investment_periods.to_series().diff().shift(-1).ffill().fillna(1)
+    n.investment_period_weightings["years"] = inv_per_time_weight
+    social_discountrate = params.costs["social_discount_rate"]
+    objective_w = get_investment_weighting(
+        n.investment_period_weightings["years"],
+        social_discountrate,
+    )
+    n.investment_period_weightings["objective"] = objective_w
 
     if params.co2limit_enable:
         add_co2limit(n, params.co2limit, num_years)
