@@ -545,11 +545,16 @@ STATE_2_CODE = {
 CODE_2_STATE = {value: key for key, value in STATE_2_CODE.items()}
 
 REEDS_NERC_INTERCONNECT_MAPPER = {
+    "WECC_BA": "western",
     "WECC_CA": "western",
-    "WECC_NWPP": "western",
-    "WECC_SRSG": "western",
+    "WECC_NW": "western",
+    "WECC_RM": "western",
+    "WECC_SW": "western",
     "PJM": "eastern",
-    "SERC": "eastern",
+    "SERC_C": "eastern",
+    "SERC_E": "eastern",
+    "SERC_F": "eastern",
+    "SERC_SE": "eastern",
     "MISO": "eastern",
     "NPCC_NY": "eastern",
     "NPCC_NE": "eastern",

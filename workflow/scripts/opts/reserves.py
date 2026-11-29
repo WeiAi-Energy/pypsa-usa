@@ -33,6 +33,82 @@ def _get_zero_emission_periods(n, config):
     return set(co2_lims.loc[mask, "planning_horizon"])
 
 
+def read_prm_margins(path, column, periods):
+    """
+    ERM margins per NERC region and planning horizon from a ReEDS ``prm_annual.csv``.
+
+    Parameters
+    ----------
+    path : str
+        ReEDS planning reserve margin table with columns ``*nercr``, ``t`` and one
+        column of margins (fractions) per scenario, e.g. ``nerc`` and ``static``.
+    column : str
+        Scenario column to use.
+    periods : iterable of int
+        Planning horizons. Years between table years are interpolated; years outside
+        the table take its first or last year.
+
+    Returns
+    -------
+    dict
+        ``{region: pd.Series}``, each indexed by planning horizon.
+    """
+    prm = pd.read_csv(path).rename(columns={"*nercr": "nercr"})
+    if column not in prm.columns:
+        options = [c for c in prm.columns if c not in ("nercr", "t")]
+        raise ValueError(f"Column '{column}' not in {path}; options: {options}")
+    periods = pd.Index([int(p) for p in periods])
+    years = prm["t"]
+    outside = periods[(periods < years.min()) | (periods > years.max())]
+    if not outside.empty:
+        logger.info(
+            f"ERM: planning horizons {list(outside)} lie outside {years.min()}-{years.max()} of {path}; "
+            "they take the nearest year's margin.",
+        )
+    margins = {}
+    for region, group in prm.groupby("nercr"):
+        group = group.sort_values("t")
+        values = np.interp(periods, group["t"], group[column].astype(float))
+        margins[region] = pd.Series(values, index=periods)
+    return margins
+
+
+def _resolve_prm_columns(erm_dict, prm_file, periods):
+    """Replace margins given as a prm_annual.csv column name by the region's margins per period."""
+    columns = {value for value in erm_dict.values() if isinstance(value, str)}
+    if not columns:
+        return erm_dict
+    if prm_file is None:
+        raise ValueError(f"ERM margins {sorted(columns)} name prm_annual.csv columns, but no prm_file is given.")
+    tables = {column: read_prm_margins(prm_file, column, periods) for column in columns}
+    resolved = {}
+    for region, value in erm_dict.items():
+        if isinstance(value, str):
+            margins = tables[value]
+            if region.strip() not in margins:
+                raise ValueError(f"ERM region '{region}' has no row in {prm_file}; regions: {sorted(margins)}")
+            value = margins[region.strip()]
+        resolved[region] = value
+    return resolved
+
+
+def _margin_per_snapshot(n, sns, erm):
+    """Broadcast an ERM margin (float, or Series by planning horizon) to the snapshots."""
+    if not isinstance(erm, pd.Series):
+        return float(erm)
+    if isinstance(sns, pd.MultiIndex):
+        period_per_snap = sns.get_level_values(0)
+    elif len(n.investment_periods) == 1:
+        period_per_snap = np.repeat(n.investment_periods[0], len(sns))
+    else:
+        raise ValueError("Per-period ERM margins need snapshots indexed by investment period.")
+    margin = pd.Series(erm.reindex(period_per_snap).to_numpy(), index=sns)
+    if margin.isna().any():
+        missing = sorted(set(period_per_snap) - set(erm.index))
+        raise ValueError(f"No ERM margin given for planning horizons {missing}.")
+    return margin
+
+
 def define_SU_reserve_constraints(n, sns):
     """Energy-balance constraints for the StorageUnit RESERVES shadow variables.
 
@@ -315,8 +391,9 @@ def define_erm_regional_constraints(
     n : pypsa.Network
     snapshots : pd.Index
         Snapshots of the constraint.
-    erm : float
-        Energy reserve margin as a fraction (e.g., 0.15 for 15%)
+    erm : float or pd.Series
+        Energy reserve margin as a fraction (e.g., 0.15 for 15%), or one margin per
+        planning horizon (Series indexed by horizon).
     region_name : str
         Name of the region for constraint naming
     region_buses : pd.DataFrame
@@ -406,7 +483,7 @@ def define_erm_regional_constraints(
 
     # RHS: (1 + erm) * regional demand - credit of non-extendable generators
     regional_demand = _get_regional_demand(n, region_buses).loc[sns].sum(axis=1)
-    rhs = regional_demand * (1.0 + erm)
+    rhs = regional_demand * (1.0 + _margin_per_snapshot(n, sns, erm))
     fix_gens = region_gens[~region_gens.p_nom_extendable]
     if not fix_gens.empty:
         p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu", sns, inds=fix_gens.index)
@@ -435,7 +512,7 @@ def define_erm_regional_constraints(
     m.add_constraints(lhs, ">=", rhs, name=f"GlobalConstraint-{region_name}_ERM", mask=mask)
 
 
-def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_data=None):
+def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_data=None, prm_file=None):
     """
     Add Energy Reserve Margin (ERM) constraints for regional capacity adequacy.
 
@@ -461,10 +538,17 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
         Configuration dictionary containing electricity.erm dict.
         Required if regional_erm_data not provided.
     snakemake : snakemake object, optional
-        Not used in the new implementation, kept for API compatibility.
+        Provides ``input.safer_reeds``, the ReEDS prm_annual.csv, read for margins given
+        as one of its columns.
     regional_erm_data : dict, optional
         Direct input of ERM requirements as dict {region_name: erm_value}.
         If provided, this takes precedence over config data.
+    prm_file : str, optional
+        ReEDS prm_annual.csv; overrides ``snakemake.input.safer_reeds``.
+
+    A margin (erm_value) is a fraction applied in every planning horizon, a pd.Series /
+    dict of fractions by planning horizon, or the name of a prm_annual.csv column
+    (``nerc``, ``static``), which gives the region's margin per planning horizon.
     """
     model = n.model
 
@@ -479,6 +563,10 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
     else:
         logger.info("No ERM configuration provided. Using default: {'all': 0.15}")
         erm_dict = default_erm
+
+    if prm_file is None and snakemake is not None:
+        prm_file = getattr(snakemake.input, "safer_reeds", None)
+    erm_dict = _resolve_prm_columns(erm_dict, prm_file, n.investment_periods)
 
     # Identify planning horizons where fossil cannot count toward ERM (CO2 limit = 0)
     zero_emission_periods = _get_zero_emission_periods(n, config)
@@ -495,12 +583,15 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
         if erm_value is None:  # a null margin switches off a region inherited from a lower config layer
             logger.info(f"ERM for {region_name} is null; no constraint added.")
             continue
+        if isinstance(erm_value, dict):
+            erm_value = pd.Series(erm_value)
         region_buses = get_region_buses(n, [region_name])
 
         if region_buses.empty:
             continue
 
-        logger.info(f"Adding ERM constraint for {region_name} with reserve level {erm_value}")
+        level = erm_value.round(4).to_dict() if isinstance(erm_value, pd.Series) else erm_value
+        logger.info(f"Adding ERM constraint for {region_name} with reserve level {level}")
 
         # Create model variables to track storage contributions (only once)
         c = "StorageUnit"

@@ -160,7 +160,10 @@ being credited for power it could not sustain and transmission from wheeling res
 lines could not carry.
 
 **Trigger:** `ERM` token in `{opts}`; margins configured under `electricity: erm` as
-`{region: margin}` (default `{'all': 0.15}`).
+`{region: margin}` (default `{'all': 0.15}`). A margin of `nerc` (or `static`) instead
+takes the NERC region's (bus `nerc_reg`) margin per planning horizon from that column of
+ReEDS's `policy_constraints/reeds/prm_annual.csv` (the 2025 NERC LTRA Reference Margin
+Levels).
 
 For every region {math}`R` with margin {math}`m_R`, auxiliary reserve variables are
 added for storage units, lines and links, mirroring the real dispatch variables and subject

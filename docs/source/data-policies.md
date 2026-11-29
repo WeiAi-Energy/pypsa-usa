@@ -31,9 +31,11 @@ key at your own CSV to explore new policy pathways.
   (`reeds/ces_fraction.csv`, long format `*t,st,Value`) for 16 states (CA, CO, CT, IL, MA, ME,
   MI, MN, NC, NE, NM, NV, NY, OR, VA, WA), with annual fractions from 2010 through 2050.
 - **Energy Reserve Margins (ERM / SAFE)**: Annual planning reserve margins from the ReEDS
-  inputs (`reeds/prm_annual.csv`) for ten NERC-style assessment regions (ERCOT, MISO, NPCC
-  New England and New York, PJM, SERC, SPP, and the WECC CA/NWPP/SRSG regions) over 2020-2050,
-  in static and ramped variants. A model-wide `SAFE_reservemargin` scalar and a per-region
+  inputs (`reeds/prm_annual.csv`, the 2025 NERC LTRA Reference Margin Levels) for the 15 NERC
+  assessment regions of the ReEDS zones (`nercr` in `ReEDS_Constraints/membership.csv`: ERCOT,
+  MISO, NPCC_NE, NPCC_NY, PJM, SERC_C/E/F/SE, SPP, WECC_BA/CA/NW/RM/SW) over 2026-2050, as annual
+  (`nerc`) and present-year (`static`) values; a region's `electricity: erm` margin may name either
+  column. A model-wide `SAFE_reservemargin` scalar and a per-region
   template (`SAFE_regional_prm.csv`) are also available.
 - **Technology Capacity Targets (TCT)**: Minimum/maximum capacity targets by carrier, region,
   and planning horizon (`technology_capacity_targets.csv`). The shipped entries are derived

@@ -12,7 +12,8 @@ import pandas as pd
 import pytest
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
-from opts.reserves import add_ERM_constraints, store_ERM_duals
+from constants import REEDS_NERC_INTERCONNECT_MAPPER
+from opts.reserves import add_ERM_constraints, read_prm_margins, store_ERM_duals
 
 
 @pytest.fixture
@@ -468,3 +469,66 @@ def test_erm_zero_emission_period_excludes_fossil(multi_period_reserve_network, 
         f"Zero-emission ERM should force more nuclear capacity. "
         f"Baseline: {nuclear_base:.0f} MW, zero-emission: {nuclear_zero:.0f} MW"
     )
+
+
+def _erm_rhs(n, regional_erm_data, prm_file=None):
+    """RHS of the region-'all' ERM rows, built without solving."""
+    m = n.optimize.create_model(multi_investment_periods=True)
+    add_ERM_constraints(n, n.snapshots, regional_erm_data=regional_erm_data, prm_file=prm_file)
+    return m.constraints["GlobalConstraint-all_ERM"].rhs.to_pandas()
+
+
+def test_erm_margin_per_period(multi_period_reserve_network):
+    """A margin given per planning horizon applies to that horizon's snapshots only."""
+    n = multi_period_reserve_network
+    periods = n.investment_periods
+    margins = {periods[0]: 0.10, periods[1]: 0.25}
+
+    rhs = _erm_rhs(n.copy(), {"all": margins})
+    rhs0 = _erm_rhs(n.copy(), {"all": 0.0})
+
+    demand = n.loads_t.p_set.sum(axis=1)
+    margin = pd.Series(n.snapshots.get_level_values(0).map(margins), index=n.snapshots)
+    np.testing.assert_allclose((rhs - rhs0).to_numpy(), (demand * margin).to_numpy())
+
+
+def test_read_prm_margins(tmp_path):
+    """Margins are interpolated between table years and held at the ends."""
+    path = tmp_path / "prm_annual.csv"
+    pd.DataFrame(
+        {"*nercr": ["A"] * 3, "t": [2026, 2028, 2030], "static": 0.1, "nerc": [0.10, 0.20, 0.30]},
+    ).to_csv(path, index=False)
+
+    margins = read_prm_margins(path, "nerc", [2020, 2027, 2030, 2050])
+    np.testing.assert_allclose(margins["A"].to_numpy(), [0.10, 0.15, 0.30, 0.30])
+    assert list(margins["A"].index) == [2020, 2027, 2030, 2050]
+
+    with pytest.raises(ValueError, match="options"):
+        read_prm_margins(path, "missing", [2030])
+
+
+def test_prm_regions_match_membership():
+    """The ReEDS PRM regions are the nercr regions of the US ReEDS zones, all mapped to an interconnect."""
+    repo_data = os.path.join(os.path.dirname(__file__), "..", "..", "repo_data")
+    prm = pd.read_csv(os.path.join(repo_data, "config", "policy_constraints", "reeds", "prm_annual.csv"))
+    membership = pd.read_csv(os.path.join(repo_data, "ReEDS_Constraints", "membership.csv"))
+
+    us_regions = set(membership.loc[membership.country == "USA", "nercr"])
+    assert set(prm["*nercr"]) == us_regions
+    assert us_regions <= set(REEDS_NERC_INTERCONNECT_MAPPER)
+
+
+def test_erm_margin_from_prm_column(multi_period_reserve_network, tmp_path):
+    """A margin naming a prm_annual.csv column takes the region's margins per period from it."""
+    n = multi_period_reserve_network
+    periods = list(n.investment_periods)
+    path = tmp_path / "prm_annual.csv"
+    pd.DataFrame({"*nercr": "all", "t": periods, "nerc": [0.10, 0.25]}).to_csv(path, index=False)
+
+    m = n.copy()
+    rhs = _erm_rhs(m, {"all": "nerc"}, prm_file=path)
+    rhs_given = _erm_rhs(n.copy(), {"all": dict(zip(periods, [0.10, 0.25]))})
+    np.testing.assert_allclose(rhs.to_numpy(), rhs_given.to_numpy())
+
+    with pytest.raises(ValueError, match="no row"):
+        _erm_rhs(n.copy(), {"NERC1": "nerc"}, prm_file=path)

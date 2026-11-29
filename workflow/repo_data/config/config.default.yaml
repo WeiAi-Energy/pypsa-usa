@@ -191,18 +191,28 @@ electricity:
 
   erm:                                     # Energy Reserve Margin — only consumed when the ERM opt is enabled
     # {region: margin}; one constraint per region per snapshot: reserve capacity + actual net
-    # imports across the region boundary >= (1 + margin) * demand. Region = bus nerc_reg here.
+    # imports across the region boundary >= (1 + margin) * demand. Region = bus nerc_reg here
+    # (the 15 ReEDS NERC assessment regions). A margin is a fraction held in every planning
+    # horizon (e.g. 0.15), or a column of the ReEDS table policy_constraints/reeds/prm_annual.csv
+    # giving the region's margin per horizon: nerc = annual Reference Margin Levels of the 2025
+    # NERC LTRA, static = their present-year values held constant (2026-2050; horizons outside
+    # take the nearest year).
     all: null                              # null = off; the base layer's system-wide `all: 0.15` would otherwise merge in
-    MISO: 0.15
-    SERC: 0.15
-    SPP: 0.15
-    PJM: 0.15
-    ERCOT: 0.15
-    NPCC_NE: 0.15
-    NPCC_NY: 0.15
-    WECC_NWPP: 0.15
-    WECC_CA: 0.15
-    WECC_SRSG: 0.15
+    MISO: nerc
+    SPP: nerc
+    PJM: nerc
+    ERCOT: nerc
+    NPCC_NE: nerc
+    NPCC_NY: nerc
+    SERC_C: nerc
+    SERC_E: nerc
+    SERC_F: nerc
+    SERC_SE: nerc
+    WECC_BA: nerc
+    WECC_CA: nerc
+    WECC_NW: nerc
+    WECC_RM: nerc
+    WECC_SW: nerc
 
   # ---------------- Policy & emissions ----------------
   # co2base: 2.4e9                       # OPTIONAL: reference CO2 budget (tCO2/yr) scaled by the Co2L<x> opt; required by Co2L<x>

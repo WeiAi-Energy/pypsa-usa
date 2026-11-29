@@ -272,7 +272,13 @@ properties:
       transmission_interface_limits: {type: string}
 
       erm:
+        description: "{region: margin}; margin = fraction, null (off), or a column of policy_constraints/reeds/prm_annual.csv (nerc, static) giving the margin per planning horizon"
         type: object
+        additionalProperties:
+          anyOf:
+          - {type: number}
+          - {type: 'null'}
+          - {enum: [nerc, static]}
 
       demand:
         type: object
