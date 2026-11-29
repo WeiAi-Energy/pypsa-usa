@@ -12,8 +12,10 @@ from opts.transmission import (
 )
 from prepare_network import (
     apply_transmission_limit,
+    fix_inter_trans_grp_transmission,
     halve_paired_link_length,
     parse_ll_by_period,
+    set_transmission_limit,
     set_transmission_limit_by_period,
 )
 
@@ -305,3 +307,64 @@ def test_final_solve_takes_the_held_uprate_out_of_period_limits():
     # the fixed line uses the whole limit with its 10 MW of new circuits, not 110 MW
     assert "Link-p_nom" in n.model.variables
     assert n.links.at["ab-link", "p_nom_opt"] == pytest.approx(0, abs=1e-6)
+
+
+def test_fix_inter_trans_grp_transmission():
+    """lines.expand_across_trans_grp: false fixes lines and DC links that leave a transmission group."""
+    n = pypsa.Network()
+    n.set_investment_periods([2030])
+    n.add("Bus", ["a", "b", "c"], carrier="AC", trans_grp=["g1", "g1", "g2"])
+    n.add("Line", ["ab", "bc"], bus0=["a", "b"], bus1=["b", "c"], x=0.1, s_nom=100, length=100)
+    n.add("Link", ["ab_dc", "ac_dc"], bus0=["a", "a"], bus1=["b", "c"], carrier="DC", p_nom=50, length=100)
+    set_transmission_limit(n, "v", "1.5")
+    fix_inter_trans_grp_transmission(n)
+    assert n.lines.s_nom_extendable.to_dict() == {"ab": True, "bc": False}
+    assert n.links.p_nom_extendable.to_dict() == {"ab_dc": True, "ac_dc": False}
+    # the volume limit still refers to all of today's transmission, now per period
+    glc = n.global_constraints
+    assert list(glc.index) == ["lv_limit_2030"]
+    assert glc.at["lv_limit_2030", "type"] == "transmission_volume_expansion_limit_per_period"
+    assert glc.at["lv_limit_2030", "constant"] == 1.5 * (2 * 100 * 100 + 2 * 50 * 100)
+
+
+def test_fix_inter_trans_grp_limit_counts_fixed_lines():
+    """With one period, the fixed line's capacity is not left over for the extendable one."""
+    n = pypsa.Network()
+    snapshots = pd.MultiIndex.from_product(
+        [[2030], pd.date_range("2030-01-01", periods=2, freq="h")], names=["period", "timestep"]
+    )
+    n.set_snapshots(snapshots)
+    n.set_investment_periods([2030])
+    n.add("Bus", ["a", "b", "c"], carrier="AC", trans_grp=["g1", "g2", "g2"])
+    n.add("Carrier", ["AC", "gas"])
+    n.add("Generator", "cheap", bus="a", carrier="gas", p_nom=1000, marginal_cost=1)
+    n.add("Generator", "dear", bus="c", carrier="gas", p_nom=1000, marginal_cost=100)
+    n.add("Load", "load", bus="c", p_set=300)
+    n.add(
+        "Line",
+        ["ab", "bc"],
+        bus0=["a", "b"],
+        bus1=["b", "c"],
+        carrier="AC",
+        x=0.1,
+        r=0.01,
+        s_nom=[1000, 100],
+        length=100,
+        capital_cost=0.01,
+        build_year=2030,
+        lifetime=100,
+    )
+    set_transmission_limit(n, "v", "1.1")
+    fix_inter_trans_grp_transmission(n)
+    solve(n)
+    assert n.lines.at["ab", "s_nom_opt"] == pytest.approx(1000)
+    # 1.1 * (1000 + 100) - 1000 for bc, not 1.1 * 1100
+    assert n.lines.at["bc", "s_nom_opt"] == pytest.approx(210)
+
+
+def test_fix_inter_trans_grp_transmission_needs_groups():
+    n = pypsa.Network()
+    n.add("Bus", ["a", "b"], carrier="AC")
+    n.add("Line", "ab", bus0="a", bus1="b", x=0.1, s_nom=100, s_nom_extendable=True)
+    with pytest.raises(ValueError, match="trans_grp"):
+        fix_inter_trans_grp_transmission(n)

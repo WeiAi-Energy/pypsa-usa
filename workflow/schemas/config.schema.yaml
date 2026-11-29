@@ -375,6 +375,7 @@ properties:
       N1_derate: {type: number, exclusiveMinimum: 0, maximum: 1}
       s_nom_max: {type: number}
       max_extension: {type: number}
+      expand_across_trans_grp: {type: boolean}
       length_factor: {type: number}
       regional_costs: {type: boolean}
       voltage_factor: {type: boolean}

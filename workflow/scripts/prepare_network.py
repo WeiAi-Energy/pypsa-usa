@@ -206,6 +206,62 @@ def _make_transmission_extendable(n):
     n.links.loc[links, "p_nom_extendable"] = True
 
 
+def _limit_per_period(n):
+    """Replace the single lv/lc limit of set_transmission_limit by the same limit in every investment period."""
+    glcs = n.global_constraints
+    single = glcs.index[glcs.type.isin(["transmission_volume_expansion_limit", "transmission_expansion_cost_limit"])]
+    if single.empty:
+        return
+    if n.investment_periods.empty:
+        raise ValueError("A transmission limit with fixed branches needs investment periods.")
+    for name in single:
+        glc = glcs.loc[name]
+        for period in n.investment_periods:
+            n.add(
+                "GlobalConstraint",
+                f"{name}_{period}",
+                type=f"{glc.type}_per_period",
+                investment_period=period,
+                sense=glc.sense,
+                constant=glc.constant,
+                carrier_attribute=glc.carrier_attribute,
+            )
+    n.remove("GlobalConstraint", single)
+
+
+def fix_inter_trans_grp_transmission(n):
+    """
+    Keep AC lines and AC/DC links between two ReEDS transmission groups at today's capacity.
+
+    Run after the ll wildcard made transmission extendable. The lines and links stay in
+    the ll reference, so the lv/lc limit is still relative to all of today's transmission.
+    PyPSA's single lv/lc limit counts only extendable branches against that constant, so it
+    becomes a per-period limit (``opts.transmission``), which counts the fixed ones too.
+    """
+    if "trans_grp" not in n.buses or n.buses.trans_grp.isna().any():
+        missing = n.buses.index[n.buses.trans_grp.isna()] if "trans_grp" in n.buses else n.buses.index
+        raise ValueError(
+            f"lines.expand_across_trans_grp: false needs a trans_grp on every bus; {len(missing)} buses "
+            f"have none (e.g. {list(missing[:5])})."
+        )
+    grp = n.buses.trans_grp
+
+    def crossing(c):
+        return grp.reindex(c.bus0).to_numpy() != grp.reindex(c.bus1).to_numpy()
+
+    lines = n.lines.index[crossing(n.lines) & n.lines.s_nom_extendable.astype(bool)]
+    n.lines.loc[lines, "s_nom_extendable"] = False
+    links = n.links[n.links.carrier.isin(["AC", "DC"]) & n.links.p_nom_extendable.astype(bool)]
+    links = links.index[crossing(links)]
+    n.links.loc[links, "p_nom_extendable"] = False
+    if len(lines) or len(links):
+        _limit_per_period(n)
+    logger.info(
+        f"Fixed {len(lines)} lines and {len(links)} AC/DC links between transmission groups "
+        "at today's capacity (lines.expand_across_trans_grp: false)."
+    )
+
+
 def apply_transmission_limit(n, ll: str):
     """
     Set the transmission limits of the ll wildcard.
@@ -613,6 +669,8 @@ if __name__ == "__main__":
 
     halve_paired_link_length(n)
     apply_transmission_limit(n, snakemake.wildcards.ll)
+    if not params.lines.get("expand_across_trans_grp", True):
+        fix_inter_trans_grp_transmission(n)
 
     set_line_nom_max(
         n,
