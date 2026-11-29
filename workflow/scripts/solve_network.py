@@ -36,6 +36,7 @@ from _helpers import (
 )
 from constants import HOURS_PER_YEAR
 from opts.bidirectional_link import add_bidirectional_link_constraints
+from opts.growth import add_growth_limits
 from opts.interchange import add_interchange_constraints
 from opts.interfaces import add_interface_transmission_limits
 from opts.land import add_land_use_constraints
@@ -203,6 +204,9 @@ def extra_functionality(n, snapshots):
 
     # Always apply land use constraints
     add_land_use_constraints(n)
+
+    # Per-carrier limits on the new builds of each investment period (`costs: max_growth`)
+    add_growth_limits(n, config)
 
     # Always apply bidirectional link constraints
     add_bidirectional_link_constraints(n)

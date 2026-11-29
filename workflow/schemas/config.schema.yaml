@@ -497,7 +497,20 @@ properties:
           exclusiveMaximum: 1
           additionalProperties: {type: [number, "null"], minimum: 0, exclusiveMaximum: 1}
       min_year: {type: [object, "null"]}
-      max_growth: {type: [object, "null"]}
+      max_growth:
+        type: [object, "null"]
+        additionalProperties: false
+        properties:
+          fleet_year: {type: integer}
+          carriers:
+            type: [object, "null"]
+            additionalProperties:
+              type: object
+              additionalProperties: false
+              anyOf: [{required: [rate]}, {required: [base]}]
+              properties:
+                base: {type: [number, "null"], minimum: 0}
+                rate: {type: [number, "null"], exclusiveMinimum: 0}
 
   clustering:
     type: object

@@ -480,10 +480,18 @@ costs:
 
   min_year:                                # earliest commercial-availability year per carrier; carrier excluded before this year
     hydrogen_ct: 2040
-  # null and {} are equivalent here (add_extra_components short-circuits on
-  # None and would otherwise iterate an empty mapping); null is kept as the
-  # "nothing configured" spelling used by the other optional maps.
-  max_growth:                              # per-carrier annual build-rate caps; {carrier: {base: MW, rate: fraction}}
+  # Growth limit on installed capacity (opts/growth.py), model-wide per carrier group. A group
+  # key takes every carrier whose name contains it (battery = battery + Xhr_battery_storage).
+  # C(p) = fleet with build_year <= fleet_year + new builds up to period p (gross, retirements
+  # not deducted); fleet units planned after fleet_year count as fixed builds of their period.
+  # D_p = years since the period before (since fleet_year for the first period):
+  #   C(p) <= rate**D_p * C(p-1) + base * D_p
+  max_growth:
+    fleet_year: 2026                       # year of the existing-fleet data (PUDL EIA-860); start of the first period's builds
+    carriers:                              # {group: {rate: annual multiplier (1.08 = +8 %/yr), base: MW per year, optional (0)}}
+      onwind: {rate: 1.06}
+      solar: {rate: 1.24}
+      battery: {rate: 1.56}
 
 
 # ====================================================================

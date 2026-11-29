@@ -718,34 +718,6 @@ def apply_ptc(n: pypsa.Network, costs_dict: dict[int, pd.DataFrame]) -> None:
         )
 
 
-def apply_max_annual_growth_rate(n, max_growth):
-    """
-    Applies maximum annual growth rate to components specified in the
-    configuration file.
-
-    Arguments:
-    n: pypsa.Network,
-    max_growth: dict,
-        Dict of maximum annual growth rate and base for each carrier.
-        Format: #{carrier_name: {base: , rate: }}
-    """
-    if max_growth is None or len(n.investment_periods) <= 1:
-        return
-
-    years = n.investment_period_weightings.index.to_series().diff().dropna().mean()
-
-    for carrier, growth_params in max_growth.items():
-        base = growth_params.get("base", None)
-        rate = growth_params.get("rate", None)
-
-        if base is None and rate is None:
-            continue
-
-        p_nom = n.generators.p_nom.loc[n.generators.carrier == carrier].sum()
-        n.carriers.loc[carrier, "max_growth"] = base or p_nom
-        n.carriers.loc[carrier, "max_relative_growth"] = rate**years
-
-
 def add_demand_response(
     n: pypsa.Network,
     dr_config: dict[str, str | float],
@@ -1426,7 +1398,6 @@ def main(snakemake) -> None:
 
     # The ITC is in the capital costs already (capital charge rate, load_costs)
     apply_ptc(n, costs_dict)
-    apply_max_annual_growth_rate(n, snakemake.config["costs"]["max_growth"])
     add_nice_carrier_names(n, snakemake.config)
     add_co2_emissions(n, costs_dict[n.investment_periods[0]], n.carriers.index)
 
