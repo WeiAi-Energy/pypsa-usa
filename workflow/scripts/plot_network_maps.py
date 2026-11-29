@@ -40,6 +40,7 @@ from matplotlib.colors import LinearSegmentedColormap, Normalize
 from pypsa.plot import add_legend_circles, add_legend_lines, add_legend_patches
 from summary import (
     get_node_emissions_timeseries,
+    period_capacity,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,12 +100,25 @@ def _line_link_capacity(
 ) -> tuple[pd.Series, pd.Series]:
     """Return (line_values, link_values) for active lines/AC-links at `horizon`."""
     line_mask = _active_mask(n.lines, horizon)
-    line_values = n.lines.loc[line_mask, attr_line] if line_mask.any() else pd.Series(0, index=n.lines.index)
+    lines = n.lines.loc[line_mask]
+    # optimal capacities at `horizon`: staged branches (pypsa-bill) have one per period
+    if attr_line.endswith("_opt"):
+        line_values = period_capacity(lines, attr_line.removesuffix("_opt"), horizon)
+    else:
+        line_values = lines[attr_line]
+    if not line_mask.any():
+        line_values = pd.Series(0, index=n.lines.index)
 
     ac_links = n.links[n.links.carrier == "AC"]
     link_mask = _active_mask(ac_links, horizon)
+    links = ac_links.loc[link_mask]
+    link_attr_values = (
+        period_capacity(links, attr_link.removesuffix("_opt"), horizon)
+        if attr_link.endswith("_opt")
+        else links[attr_link]
+    )
     link_values = (
-        ac_links.loc[link_mask, attr_link].replace(to_replace={pd.NA: 0})
+        link_attr_values.replace(to_replace={pd.NA: 0})
         if link_mask.any()
         else pd.Series(
             0,
@@ -541,7 +555,7 @@ def plot_capacity_map_by_horizon(
     line_scale = get_line_scale(interconnect) if interconnect else 1
 
     artifacts = None
-    for ax, horizon in zip(axes, horizons):
+    for i, (ax, horizon) in enumerate(zip(axes, horizons)):
         if kind == "base":
             bus_values = _capacity_by_bus_carrier(n, horizon, "p_nom")
             line_values, link_values = _line_link_capacity(n, horizon, "s_nom", "p_nom")
@@ -576,16 +590,17 @@ def plot_capacity_map_by_horizon(
                     index=pd.MultiIndex.from_tuples([], names=["bus", "carrier"]),
                 )
             )
-            # New transmission for this horizon: lines/links vintaged here.
-            line_mask = n.lines.get("build_year", pd.Series(np.nan, index=n.lines.index)) == horizon
-            line_values = n.lines.loc[line_mask, "s_nom_opt"] if line_mask.any() else pd.Series(0, index=n.lines.index)
-            ac_links = n.links[n.links.carrier == "AC"]
-            link_mask = ac_links.get("build_year", pd.Series(np.nan, index=ac_links.index)) == horizon
-            link_values = (
-                ac_links.loc[link_mask, "p_nom_opt"].replace(to_replace={pd.NA: 0})
-                if link_mask.any()
-                else pd.Series(0, index=ac_links.index)
-            )
+            # New transmission for this horizon: the capacity added since the previous one
+            # (lines are expanded in place, one capacity per period for staged branches;
+            # the first horizon compares with the pre-solve s_nom/p_nom)
+            previous = horizons[i - 1] if i > 0 else None
+            line_values, link_values = _line_link_capacity(n, horizon, "s_nom_opt", "p_nom_opt")
+            if previous is None:
+                line_before, link_before = _line_link_capacity(n, horizon, "s_nom", "p_nom")
+            else:
+                line_before, link_before = _line_link_capacity(n, previous, "s_nom_opt", "p_nom_opt")
+            line_values = (line_values - line_before.reindex(line_values.index, fill_value=0)).clip(lower=0)
+            link_values = (link_values - link_before.reindex(link_values.index, fill_value=0)).clip(lower=0)
         else:
             raise ValueError(f"Unknown kind: {kind}")
 

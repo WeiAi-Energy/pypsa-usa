@@ -20,6 +20,120 @@ def _iter_components(n: pypsa.Network, names) -> list:
 
 
 ###
+# TRANSMISSION PER INVESTMENT PERIOD (pypsa-bill staged capacities)
+###
+
+
+def period_capacity(static: pd.DataFrame, attr: str, period=None) -> pd.Series:
+    """
+    Capacity ``attr`` (s_nom, p_nom, sssc_nom, ...) of each asset in investment period ``period``.
+
+    pypsa-bill writes the capacity a staged branch has in an earlier period of a
+    perfect-foresight solve to ``<attr>_<period>_opt``; ``<attr>_opt`` is the last period's.
+    """
+    opt = static[f"{attr}_opt"] if f"{attr}_opt" in static else static[attr]
+    column = f"{attr}_{period}_opt"
+    if period is not None and column in static:
+        return static[column].fillna(opt)
+    return opt
+
+
+def _staged_columns(n: pypsa.Network, period) -> dict:
+    """Capacities whose value in ``period`` differs from ``<attr>_opt``: {component: [attr, ...]}."""
+    found = {}
+    for name, attrs in (("Line", ("s_nom", "sssc_nom")), ("Link", ("p_nom",))):
+        static = n.components[name].static
+        present = [a for a in attrs if f"{a}_{period}_opt" in static and f"{a}_opt" in static]
+        if present and not static.empty:
+            found[name] = present
+    return found
+
+
+def line_capex_correction(n: pypsa.Network, period=None, last: bool = True) -> pd.Series:
+    """
+    Per line, what turns PyPSA's line capex into the investment of the bill's design.
+
+    PyPSA charges the whole ``s_nom_opt`` at ``capital_cost``. Reconductored capacity (the
+    uprate ``R``) costs its reconductoring instead, and DLR its own investment: per voltage
+    class ``reconductor_cost * rho`` and ``dlr_cost * (d_o + d_r)``, plus DLR on new build,
+    written by solve_network (``store_line_upgrades``). Annualized, USD/a.
+    """
+    lines = n.lines
+    suffix = "" if last or period is None else f"_{period}"
+
+    def col(name):
+        return lines[name].fillna(0.0) if name in lines else pd.Series(0.0, index=lines.index)
+
+    return (
+        -lines.capital_cost * col(f"s_nom_uprate{suffix}_opt")
+        + col(f"reconductor_cost{suffix}_opt")
+        + col(f"dlr_cost{suffix}_opt")
+    )
+
+
+def _add_line_correction(stats: pd.DataFrame, key, correction: pd.Series, n: pypsa.Network) -> None:
+    """Add ``correction`` (per line) to ``stats[key]`` on the Line rows, by name or carrier."""
+    lines = n.lines
+    rows = stats.index[stats.index.get_level_values(0) == "Line"]
+    if rows.empty or key not in stats.columns or not correction.abs().sum():
+        return
+    names = list(stats.index.names)
+    if "name" in names:
+        per_row = correction.reindex(rows.get_level_values("name")).fillna(0.0).to_numpy()
+    elif "carrier" in names:
+        # statistics label carriers by their nice name unless nice_names=False
+        nice = n.carriers.nice_name.where(n.carriers.nice_name.astype(bool), n.carriers.index.to_series())
+        by_carrier = correction.groupby(lines.carrier).sum()
+        by_carrier = pd.concat([by_carrier, by_carrier.rename(nice).groupby(level=0).sum()])
+        by_carrier = by_carrier[~by_carrier.index.duplicated()]
+        per_row = by_carrier.reindex(rows.get_level_values("carrier")).fillna(0.0).to_numpy()
+    elif len(rows) == 1:
+        per_row = [correction.sum()]
+    else:
+        logger.warning("Line capex correction skipped: statistics grouped by %s.", names)
+        return
+    stats.loc[rows, key] = stats.loc[rows, key].fillna(0.0) + per_row
+
+
+def statistics_with_staged_capacities(n: pypsa.Network, **kwargs) -> pd.DataFrame:
+    """
+    ``n.statistics(**kwargs)`` with transmission as built in each investment period.
+
+    - Staged branches (pypsa-bill) have one capacity per period, but PyPSA's statistics take
+      ``s_nom_opt``/``p_nom_opt``/``sssc_nom_opt`` (the last period's) in every period: each
+      earlier period's columns of the branch rows are recomputed on a copy at that period's.
+    - Line capex is corrected to the reconductoring and DLR investment of each period
+      (:func:`line_capex_correction`).
+    """
+    stats = n.statistics(**kwargs)
+    periods = list(n.investment_periods)
+    multi = len(periods) >= 2 and isinstance(stats.columns, pd.MultiIndex)
+    for period in periods[:-1] if multi else []:
+        staged = _staged_columns(n, period)
+        if not staged:
+            continue
+        m = n.copy()
+        for name, attrs in staged.items():
+            static = m.components[name].static
+            for attr in attrs:
+                static[f"{attr}_opt"] = period_capacity(static, attr, period)
+        at_period = m.statistics(**kwargs)
+        rows = stats.index[stats.index.get_level_values(0).isin(list(staged))]
+        for metric in stats.columns.get_level_values(0).unique():
+            key = (metric, period)
+            if key in stats.columns and key in at_period.columns:
+                stats.loc[rows, key] = at_period[key].reindex(rows)
+    if "Capital Expenditure" in stats.columns.get_level_values(0):
+        if multi:
+            for i, period in enumerate(periods):
+                correction = line_capex_correction(n, period, last=i == len(periods) - 1)
+                _add_line_correction(stats, ("Capital Expenditure", period), correction, n)
+        else:
+            _add_line_correction(stats, "Capital Expenditure", line_capex_correction(n), n)
+    return stats
+
+
+###
 # ENERGY SUPLPY
 ###
 

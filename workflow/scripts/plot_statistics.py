@@ -49,6 +49,7 @@ from summary import (
     get_generator_marginal_costs,
     get_node_emissions_timeseries,
     get_tech_emissions_timeseries,
+    statistics_with_staged_capacities,
 )
 
 logger = logging.getLogger(__name__)
@@ -1434,8 +1435,9 @@ if __name__ == "__main__":
 
     if mode in ("export", "all"):
         # Export Statistics Tables
-        stats_disagg = n.statistics(groupby=["name", "bus", "carrier"]).round(3)
-        stats_summary = n.statistics().round(2)
+        # lines and links of each period at that period's capacity (pypsa-bill staged branches)
+        stats_disagg = statistics_with_staged_capacities(n, groupby=["name", "bus", "carrier"]).round(3)
+        stats_summary = statistics_with_staged_capacities(n).round(2)
 
         if isinstance(n.snapshots, pd.MultiIndex):
             corrected_curt_summary = compute_corrected_curtailment(n).round(2)
