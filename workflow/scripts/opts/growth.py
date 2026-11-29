@@ -144,7 +144,7 @@ def capacity_terms(
 
 def add_growth_limits(n: pypsa.Network, config: dict) -> None:
     """Limit the capacity growth of each carrier group per investment period (see module docstring)."""
-    limits, fleet_year = read_growth_limits(config["costs"].get("max_growth"))
+    limits, fleet_year = read_growth_limits(config.get("costs", {}).get("max_growth"))
     if limits.empty:
         return
     if fleet_year is None:
