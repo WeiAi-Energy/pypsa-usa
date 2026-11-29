@@ -11,8 +11,10 @@ keeps the shares of the states per class and investment period ``p``,
 - ``d_r`` reconductored with DLR, ``d_r <= rho``,
 
 which, with the class taken as homogeneous, is the convex hull of every assignment of
-states to its lines. Reconductoring adds ``W = (alpha_v - 1) S0`` MW per class (``S0`` its
-existing capacity) without changing the impedance: pypsa-bill's uprate of the line is
+states to its lines. The model variables are the shares times ``S0`` (MW of the class at
+its existing rating), so that their coefficients are of order one. Reconductoring adds
+``W = (alpha_v - 1) S0`` MW per class (``S0`` its existing capacity) without changing the
+impedance: pypsa-bill's uprate of the line is
 ``R_p = sum_v W rho_p`` (``s_nom_uprate``), the rest of the added capacity is new build
 ``N_p = S_p - s0 - R_p``, and ``e_p <= N_p`` of it gets DLR. With the relative DLR gap
 ``Delta`` of each class (the same on new conductors) the flow limit of line ``b`` becomes
@@ -61,6 +63,9 @@ COST_LIMIT_TYPES = ["transmission_expansion_cost_limit", "transmission_expansion
 UPRATE = "s_nom_uprate"
 # investment periods of the upgrade variables ("period" is a level of the snapshots)
 DIM = "upgrade_period"
+# relative DLR gains below this are set to zero: physically negligible, and in the flow
+# limits they would give coefficients down to ~1e-5
+GAP_TOLERANCE = 1e-3
 
 
 class LineUpgrades:
@@ -82,6 +87,8 @@ class LineUpgrades:
         self.reconductor_cost = self._grid(frame["reconductor_cost"].fillna(0.0))
         self.dlr_cost = self._grid(frame["dlr_cost"].fillna(0.0))
         self.omega = self._grid(frame["omega"].fillna(0.0))
+        # MW per unit share of a class, the unit of the share variables
+        self.scale = self.s0.where(self.s0 > 0, 1.0)
         self.per_line = per_line.copy()
         self.per_line.index = self.per_line.index.astype(str)
         # gap per snapshot and (line, slot)
@@ -94,8 +101,10 @@ class LineUpgrades:
             coords={"snapshot": gap.index, "name": self.names, "slot": self.slots},
             dims=("snapshot", "name", "slot"),
         )
-        # gap of new build: the line's s_nom-weighted mean over its classes
-        self.line_gap = (self.gap * self.omega).sum("slot")
+        # gap of new build: the line's s_nom-weighted mean over its classes. Class gaps of
+        # opposite sign can cancel in it down to ~1e-6, so it takes the tolerance as well
+        line_gap = (self.gap * self.omega).sum("slot")
+        self.line_gap = line_gap.where(abs(line_gap) >= GAP_TOLERANCE, 0.0)
 
     def _grid(self, series: pd.Series) -> xr.DataArray:
         values = series.to_numpy().reshape(len(self.names), len(self.slots))
@@ -122,6 +131,8 @@ def hourly_to_snapshots(hourly: pd.DataFrame, n: pypsa.Network) -> pd.DataFrame:
     last = np.minimum(first + hours, len(hourly))
     cumulative = np.vstack([np.zeros((1, hourly.shape[1])), np.cumsum(hourly.to_numpy(dtype=float), axis=0)])
     mean = (cumulative[last] - cumulative[first]) / (last - first)[:, None]
+    # the difference of running sums leaves round-off (~1e-10) where the mean is zero
+    mean = np.round(mean, 6)
     return pd.DataFrame(mean, index=n.snapshots, columns=hourly.columns)
 
 
@@ -153,6 +164,7 @@ def attach_line_upgrades(
         return
     gap = hourly_to_snapshots(hourly.filter(like="gap|"), n)
     gap.columns = gap.columns.str.removeprefix("gap|")
+    gap = gap.where(gap.abs() >= GAP_TOLERANCE, 0.0)
     data = LineUpgrades(classes, per_line, gap, reconductor, dlr)
 
     if reconductor:
@@ -283,17 +295,25 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
 
     grid = valid.expand_dims({DIM: period_index})
     rho_mask = grid & xr.DataArray(reconductorable.to_numpy(), coords={"name": names}, dims="name")
-    rho = m.add_variables(lower=0, upper=1, coords=grid.coords, name=f"{PREFIX}-rho", mask=rho_mask)
+    # shares in MW of the class: rho * S0 etc.
+    scale = data.scale.sel(name=names)
+    upper = scale.broadcast_like(grid)
+    rho = m.add_variables(lower=0, upper=upper, coords=grid.coords, name=f"{PREFIX}-rho", mask=rho_mask)
     variables = {"rho": rho}
     if data.dlr:
-        variables["d_o"] = m.add_variables(lower=0, upper=1, coords=grid.coords, name=f"{PREFIX}-d_o", mask=grid)
-        variables["d_r"] = m.add_variables(lower=0, upper=1, coords=grid.coords, name=f"{PREFIX}-d_r", mask=rho_mask)
+        variables["d_o"] = m.add_variables(lower=0, upper=upper, coords=grid.coords, name=f"{PREFIX}-d_o", mask=grid)
+        variables["d_r"] = m.add_variables(
+            lower=0, upper=upper, coords=grid.coords, name=f"{PREFIX}-d_r", mask=rho_mask
+        )
         variables["y"] = m.add_variables(lower=0, coords=grid.coords, name=f"{PREFIX}-y", mask=grid)
         s0, w = data.s0.sel(name=names), data.uprate.sel(name=names)
         m.add_constraints(
-            variables["y"] - s0 * variables["d_o"] - (s0 + w) * variables["d_r"], "=", 0, name=f"{PREFIX}-y-definition"
+            variables["y"] - s0 / scale * variables["d_o"] - (s0 / scale + w / scale) * variables["d_r"],
+            "=",
+            0,
+            name=f"{PREFIX}-y-definition",
         )
-        m.add_constraints(rho + variables["d_o"], "<=", 1, name=f"{PREFIX}-states")
+        m.add_constraints(rho + variables["d_o"], "<=", upper, name=f"{PREFIX}-states")
         m.add_constraints(variables["d_r"] - rho, "<=", 0, name=f"{PREFIX}-dlr_on_reconductored")
     ext = names.intersection(lines.index[lines.s_nom_extendable.astype(bool)])
     new_build = names.intersection(ext.union(lines.index[lines[BASE_COLUMN] < lines.s_nom - 1e-6]))
@@ -306,7 +326,7 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
     for p, label in zip(periods, period_index):
         # uprate R_p = sum_v W rho_p
         uprate_parts, uprate_held = _capacity(n, names[reconductorable.to_numpy()], p, periods, UPRATE)
-        r_expr = (w * rho.sel({DIM: label})).sum("slot")
+        r_expr = (w / scale * rho.sel({DIM: label})).sum("slot")
         for i, (var, sub) in enumerate(uprate_parts):
             m.add_constraints(r_expr.sel(name=sub) - var.sel(name=sub), "=", 0, name=f"{PREFIX}-uprate-{label}-{i}")
         if not uprate_held.empty:
@@ -454,12 +474,14 @@ def _add_costs(n, data, variables, names, periods, period_index, reconductorable
     weights = _period_weights(n, periods, names)
     c = n.components["Line"]
     capital = pd.Series(c.periodized_cost.sel(name=names).to_numpy(), index=names)
+    scale = data.scale.sel(name=names)
     terms = []
     for p, label in zip(periods, period_index):
         weight = xr.DataArray(weights[p].to_numpy(), coords={"name": names}, dims="name")
-        terms.append((weight * data.reconductor_cost.sel(name=names) * variables["rho"].sel({DIM: label})).sum())
+        reconductor_cost = data.reconductor_cost.sel(name=names) / scale
+        terms.append((weight * reconductor_cost * variables["rho"].sel({DIM: label})).sum())
         if "d_o" in variables:
-            dlr_cost = data.dlr_cost.sel(name=names)
+            dlr_cost = data.dlr_cost.sel(name=names) / scale
             terms.append((weight * dlr_cost * (variables["d_o"] + variables["d_r"]).sel({DIM: label})).sum())
         if "e" in variables:
             e_names = pd.Index(variables["e"].indexes["name"])
@@ -524,7 +546,8 @@ def store_line_upgrades(n: pypsa.Network) -> None:
         suffix = "" if i == len(labels) - 1 else f"_{label}"
         rho = solution["rho"].sel({DIM: label}).fillna(0.0)
         names = pd.Index(rho.indexes["name"])
-        reconductored = (data.uprate.sel(name=names) * rho).sum("slot").to_pandas()
+        scale = data.scale.sel(name=names)
+        reconductored = (data.uprate.sel(name=names) / scale * rho).sum("slot").to_pandas()
         lines.loc[names, f"reconductored{suffix}_opt"] = reconductored
         if "y" in solution:
             dlr_mw = solution["y"].sel({DIM: label}).fillna(0.0).sum("slot").to_pandas()

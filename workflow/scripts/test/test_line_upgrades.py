@@ -49,7 +49,7 @@ def triangle(periods=(2030,), loads=None) -> pypsa.Network:
     return n
 
 
-def upgrade_data(n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa=1.0):
+def upgrade_data(n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa=1.0, uprate=100.0):
     classes = pd.DataFrame(
         {
             "line": ["ac"],
@@ -57,7 +57,7 @@ def upgrade_data(n, reconductor_cost=10.0, dlr_cost=1.0, dlr_new_cost=1e6, kappa
             "omega": [1.0],
             "s_nom_class": [100.0],
             "miles": [6.2],
-            "uprate": [100.0],
+            "uprate": [uprate],
             "reconductor_cost": [reconductor_cost],
             "dlr_cost": [dlr_cost],
         },
@@ -106,8 +106,21 @@ def test_reconductoring_takes_the_uprate_outside_the_volume_limit():
     assert lines.at["ac", "s_nom_uprate_opt"] == pytest.approx(added, abs=1e-6)
     assert lines.at["ac", "reconductored_opt"] == pytest.approx(added, abs=1e-6)
     # the uprate costs its reconductoring, not capital_cost
+    # the share variables are in MW of the class (S0 = 100 MW, W = 100 MW)
     rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
-    assert rho == pytest.approx(added / 100.0, abs=1e-6)
+    assert rho == pytest.approx(added, abs=1e-6)
+
+
+def test_share_variables_in_mw_of_the_class():
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    solve(n, reconductor=True, dlr=False, data={"uprate": 50.0})  # alpha = 1.5
+    added = n.lines.at["ac", "s_nom_opt"] - 100.0
+    assert 1.0 < added <= 50.0 + 1e-6
+    assert n.lines.at["ac", "reconductored_opt"] == pytest.approx(added, abs=1e-6)
+    # rho is the reconductored share times S0 = 100 MW
+    rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
+    assert rho == pytest.approx(added / 50.0 * 100.0, abs=1e-6)
 
 
 def test_dlr_widens_the_flow_limit():
@@ -117,8 +130,8 @@ def test_dlr_widens_the_flow_limit():
     flow = n.lines_t.p0["ac"].abs().max()
     assert flow > N1 * 100.0 + 1e-3
     d_o = float(n.model[f"{PREFIX}-d_o"].solution.sel(name="ac").max())
-    assert flow <= N1 * 100.0 * (1 + GAP * d_o) + 1e-6
-    assert n.lines.at["ac", "dlr_capacity_opt"] == pytest.approx(100.0 * d_o, abs=1e-6)
+    assert flow <= N1 * (100.0 + GAP * d_o) + 1e-6
+    assert n.lines.at["ac", "dlr_capacity_opt"] == pytest.approx(d_o, abs=1e-6)
 
 
 def test_dear_dlr_is_not_built():
@@ -134,7 +147,7 @@ def test_dlr_on_reconductored_lines_needs_reconductoring():
     solve(n, reconductor=True, dlr=True, data={"reconductor_cost": 1.0, "dlr_cost": 1.0})
     sol = {k: float(n.model[f"{PREFIX}-{k}"].solution.sum()) for k in ("rho", "d_o", "d_r")}
     assert sol["d_r"] <= sol["rho"] + 1e-9
-    assert sol["rho"] + sol["d_o"] <= 1.0 + 1e-9
+    assert sol["rho"] + sol["d_o"] <= 100.0 + 1e-9  # S0 = 100 MW
 
 
 def test_iterative_final_solve_holds_the_uprate():
@@ -149,7 +162,7 @@ def test_iterative_final_solve_holds_the_uprate():
     assert uprate > 1.0
     # the final solve spread the held uprate over the classes
     rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
-    assert rho == pytest.approx(uprate / 100.0, abs=1e-6)
+    assert rho == pytest.approx(uprate, abs=1e-6)  # W / S0 = 1
     before = n.objective
     correction = correct_iterated_objective(n)
     assert correction == pytest.approx(-50.0 * uprate, rel=1e-6)
@@ -204,3 +217,29 @@ def test_upgrades_off_still_set_new_build_impedance_and_cost():
     assert n.lines.at["ac", "capital_cost"] == pytest.approx(25.0)
     assert getattr(n, "line_upgrades", None) is None
     assert n.lines.s_nom_uprate_max.fillna(0.0).eq(0.0).all()
+
+
+def test_line_gap_of_new_build_takes_the_gap_tolerance():
+    """Class gaps of opposite sign that cancel in the line's mean leave no tiny coefficient."""
+    from opts.line_upgrades import GAP_TOLERANCE, LineUpgrades
+
+    classes = pd.DataFrame(
+        {
+            "line": ["ac", "ac"],
+            "v_nom": [230.0, 500.0],
+            "omega": [0.3, 0.7],
+            "s_nom_class": [30.0, 70.0],
+            "uprate": [0.0, 0.0],
+            "reconductor_cost": [0.0, 0.0],
+            "dlr_cost": [1.0, 1.0],
+        },
+    ).set_index(["line", "v_nom"])
+    per_line = pd.DataFrame({"kappa": [1.0], "dlr_new_cost": [1.0]}, index=["ac"])
+    sns = pd.Index([0, 1], name="snapshot")
+    # snapshot 0 cancels to 0.3 * 0.07 - 0.7 * 0.03 = 0; snapshot 1 keeps a real gain
+    gap = pd.DataFrame({"ac|230": [0.07, 0.2], "ac|500": [-0.03 + 2e-6, 0.1]}, index=sns)
+    data = LineUpgrades(classes, per_line, gap, reconductor=False, dlr=True)
+    line_gap = data.line_gap.sel(name="ac").to_numpy()
+    assert line_gap[0] == 0.0
+    assert line_gap[1] == pytest.approx(0.3 * 0.2 + 0.7 * 0.1)
+    assert (abs(data.line_gap) >= GAP_TOLERANCE).sum() == 1
