@@ -22,11 +22,13 @@ class without changing the impedance: pypsa-bill's uprate of the line is
 ``N_p = S_p - s0 - R_p``, and ``e_p <= N_p`` of it gets DLR. With the relative DLR gap
 ``Delta`` of each class (the same on new conductors) the flow limit of line ``b`` becomes
 
-    |s_t| <= N1 * ( s_max_pu-part * S_p
-                    + sum_v Delta_vt * y_vp + Delta_bt * e_p )
+    |s_t| <= s_max_pu_t * S_p + sum_v (N1 * slr_vt - s_max_pu_t) * W_v * rho_vp / phi_v
+             + N1 * ( sum_v Delta_vt * y_vp + Delta_bt * e_p )
     y_vp = S0_v * d_o_vp + (S0_v + W_v / phi_v) * d_r_vp
 
-where ``s_max_pu`` (``N1 * slr``) already rates all of ``S_p`` at the static rating. With
+where ``s_max_pu`` (``N1 * slr`` of the line, the s_nom-weighted mean of its classes) rates
+all of ``S_p`` at the line's static rating; the second term rates the reconductored
+capacity of each class at that class's own static rating ``slr_v`` instead. With
 several periods the shares only change as single lines can: ``rho``, ``d_r``, ``d_o + d_r``
 and ``rho + d_o`` (the share still untouched, inverted) do not decrease, nor does ``e``.
 
@@ -74,7 +76,15 @@ GAP_TOLERANCE = 1e-3
 class LineUpgrades:
     """Upgrade data of the lines of a network, per (line, slot) with one slot per voltage class."""
 
-    def __init__(self, classes: pd.DataFrame, per_line: pd.DataFrame, gap: pd.DataFrame, reconductor: bool, dlr: bool):
+    def __init__(
+        self,
+        classes: pd.DataFrame,
+        per_line: pd.DataFrame,
+        gap: pd.DataFrame,
+        reconductor: bool,
+        dlr: bool,
+        slr: pd.DataFrame | None = None,
+    ):
         classes = classes.reset_index()
         classes["line"] = classes["line"].astype(str)
         classes["slot"] = classes.groupby("line").cumcount()
@@ -98,20 +108,27 @@ class LineUpgrades:
         self.rscale = (self.scale * self.reconductorable).where(self.reconductorable > 0, self.scale)
         self.per_line = per_line.copy()
         self.per_line.index = self.per_line.index.astype(str)
-        # gap per snapshot and (line, slot)
-        keys = classes["line"] + "|" + classes["v_nom"].map(lambda v: f"{v:g}")
-        columns = pd.MultiIndex.from_arrays([classes["line"], classes["slot"]])
-        gap = gap[keys.to_numpy()].set_axis(columns, axis=1).reindex(columns=grid, fill_value=0.0)
-        values = gap.to_numpy(dtype=float).reshape(len(gap), len(self.names), len(self.slots))
-        self.gap = xr.DataArray(
-            values,
-            coords={"snapshot": gap.index, "name": self.names, "slot": self.slots},
-            dims=("snapshot", "name", "slot"),
-        )
+        # hourly data per snapshot and (line, slot)
+        self._keys = classes["line"] + "|" + classes["v_nom"].map(lambda v: f"{v:g}")
+        self._columns = pd.MultiIndex.from_arrays([classes["line"], classes["slot"]])
+        self._grid_index = grid
+        self.gap = self._hourly(gap)
+        # relative static rating of each class, None without it
+        self.slr = self._hourly(slr) if slr is not None else None
         # gap of new build: the line's s_nom-weighted mean over its classes. Class gaps of
         # opposite sign can cancel in it down to ~1e-6, so it takes the tolerance as well
         line_gap = (self.gap * self.omega).sum("slot")
         self.line_gap = line_gap.where(abs(line_gap) >= GAP_TOLERANCE, 0.0)
+
+    def _hourly(self, frame: pd.DataFrame) -> xr.DataArray:
+        frame = frame[self._keys.to_numpy()].set_axis(self._columns, axis=1)
+        frame = frame.reindex(columns=self._grid_index, fill_value=0.0)
+        values = frame.to_numpy(dtype=float).reshape(len(frame), len(self.names), len(self.slots))
+        return xr.DataArray(
+            values,
+            coords={"snapshot": frame.index, "name": self.names, "slot": self.slots},
+            dims=("snapshot", "name", "slot"),
+        )
 
     def _grid(self, series: pd.Series) -> xr.DataArray:
         values = series.to_numpy().reshape(len(self.names), len(self.slots))
@@ -172,7 +189,11 @@ def attach_line_upgrades(
     gap = hourly_to_snapshots(hourly.filter(like="gap|"), n)
     gap.columns = gap.columns.str.removeprefix("gap|")
     gap = gap.where(gap.abs() >= GAP_TOLERANCE, 0.0)
-    data = LineUpgrades(classes, per_line, gap, reconductor, dlr)
+    slr = None
+    if reconductor and hourly.columns.str.startswith("slr|").any():
+        slr = hourly_to_snapshots(hourly.filter(like="slr|"), n)
+        slr.columns = slr.columns.str.removeprefix("slr|")
+    data = LineUpgrades(classes, per_line, gap, reconductor, dlr, slr=slr)
 
     if reconductor:
         uprate = data.uprate.sum("slot").to_pandas().reindex(lines.index).fillna(0.0)
@@ -434,15 +455,32 @@ def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index)
 
 
 def _gain(n, data, variables, names, periods, period_index, snapshots):
-    """``N1 * (sum_v Delta y + Delta_b e)`` over (snapshot, name), or None without DLR."""
-    if "y" not in variables:
+    """
+    The rating terms of the upgrades over (snapshot, name), or None without any.
+
+    ``N1 * (sum_v Delta y + Delta_b e)`` of DLR, and ``sum_v (N1 slr_v - s_max_pu) W rho``,
+    which rates the reconductored capacity of each class at its own static rating rather
+    than at the line's ``s_max_pu`` the flow limit applies to all of ``s_nom``.
+    """
+    shift_rho = data.slr is not None and "rho" in variables
+    if "y" not in variables and not shift_rho:
         return None
     derate = float(n.config["lines"]["N1_derate"])
+    if shift_rho:
+        s_max_pu = n.components["Line"].da.s_max_pu.sel(name=names)
+        w = data.uprate.sel(name=names) / data.rscale.sel(name=names)
     exprs = []
     for p, label in zip(periods, period_index):
         sns = snapshots if p is None else snapshots[snapshots.get_level_values(0) == p]
-        gap = data.gap.sel(name=names, snapshot=sns)
-        expr = (derate * gap * variables["y"].sel({DIM: label})).sum("slot")
+        parts = []
+        if "y" in variables:
+            gap = data.gap.sel(name=names, snapshot=sns)
+            parts.append((derate * gap * variables["y"].sel({DIM: label})).sum("slot"))
+        if shift_rho:
+            shift = derate * data.slr.sel(name=names, snapshot=sns) - s_max_pu.sel(snapshot=sns)
+            shift = shift.where(data.valid.sel(name=names) & (abs(shift) >= GAP_TOLERANCE), 0.0)
+            parts.append((shift * w * variables["rho"].sel({DIM: label})).sum("slot"))
+        expr = parts[0] if len(parts) == 1 else parts[0] + parts[1]
         if "e" in variables:
             e_names = pd.Index(variables["e"].indexes["name"])
             e_term = derate * data.line_gap.sel(name=e_names, snapshot=sns) * variables["e"].sel({DIM: label})
@@ -455,7 +493,7 @@ _EMPTY = {"vars": -1, "coeffs": 0.0, "const": 0.0}
 
 
 def _add_flow_terms(n, data, variables, names, periods, period_index, snapshots) -> None:
-    """Widen the flow limits of the lines by the DLR gain (every flow-limit constraint of lines)."""
+    """Add the rating terms of the upgrades to every flow-limit constraint of the lines."""
     gain = _gain(n, data, variables, names, periods, period_index, snapshots)
     if gain is None:
         return
@@ -481,7 +519,7 @@ def _add_flow_terms(n, data, variables, names, periods, period_index, snapshots)
         lhs = lhs - term if upper else lhs + term
         m.remove_constraints(name)
         m.add_constraints(lhs, "<=" if upper else ">=", rhs, name=name, mask=mask)
-    logger.info(f"Added the DLR gain of {len(names)} lines to {len(targets)} flow-limit constraints.")
+    logger.info(f"Added the upgrade rating terms of {len(names)} lines to {len(targets)} flow-limit constraints.")
 
 
 def _add_costs(n, data, variables, names, periods, period_index, reconductorable) -> None:

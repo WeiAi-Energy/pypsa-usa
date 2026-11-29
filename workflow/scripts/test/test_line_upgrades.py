@@ -184,6 +184,39 @@ def test_shares_do_not_decrease_over_periods():
     assert n.lines.at["ac", "reconductored_2030_opt"] <= n.lines.at["ac", "reconductored_opt"] + 1e-6
 
 
+def test_reconductored_capacity_is_rated_at_its_class_static_rating():
+    # two classes of 50 MW, static ratings 0.8 and 1.2 (line: their mean, 1.0, so s_max_pu = N1);
+    # only the 0.8 class is cheap to reconductor
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    classes = pd.DataFrame(
+        {
+            "line": ["ac", "ac"],
+            "v_nom": [230.0, 345.0],
+            "omega": [0.5, 0.5],
+            "s_nom_class": [50.0, 50.0],
+            "miles": [6.2, 6.2],
+            "uprate": [50.0, 50.0],
+            "reconductor_cost": [10.0, 1e4],
+            "dlr_cost": [1.0, 1.0],
+        },
+    ).set_index(["line", "v_nom"])
+    per_line = pd.DataFrame({"v_new": [500.0], "kappa": [1.0], "dlr_new_cost": [1e6]}, index=["ac"])
+    hours = pd.date_range(f"{WEATHER_YEAR}-01-01", periods=48, freq="h", name="timestep")
+    hourly = pd.DataFrame(
+        {"slr|ac|230": 0.8, "slr|ac|345": 1.2, "gap|ac|230": 0.0, "gap|ac|345": 0.0},
+        index=hours,
+    )
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=False)
+    n.optimize(multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER)
+    store_line_upgrades(n)
+    # a-c carries 2/3 of the 120 MW (x of a-c is half that of a-b-c), 80 MW over its 70 MW limit;
+    # each MW reconductored in the 0.8 class rates N1 * 0.8, not the line's N1 * 1.0
+    reconductored = n.lines.at["ac", "reconductored_opt"]
+    assert reconductored == pytest.approx(10.0 / (N1 * 0.8), rel=1e-4)
+    assert float(n.lines_t.p0["ac"].abs().max()) == pytest.approx(80.0, rel=1e-4)
+
+
 def test_s_nom_max_caps_new_build_not_the_uprate():
     """s_nom_max bounds s0 + N = S - R; the uprate of reconductoring comes on top of it."""
     n = triangle(loads={2030: 160.0})
