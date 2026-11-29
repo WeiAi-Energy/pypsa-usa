@@ -157,3 +157,16 @@ def test_sssc_limited_by_line_capacity_of_each_period():
     assert (n.lines.sssc_nom_2040_opt <= 0.3 * s_2040 + 1e-6).all()
     assert n.lines.sssc_nom_2040_opt["ac"] > 0.3 * s_2030["ac"] + 1
     assert (n.lines_t.q_sssc.loc[2030].abs().max() <= n.lines.sssc_nom_2030_opt + 1e-6).all()
+
+
+def test_single_capacity_bound_only_in_last_period():
+    """pypsa-bill's bound of q_sssc by sssc_nom is replaced by each period's own bound."""
+    n = triangle(200, 400)
+    set_transmission_limit_by_period(n, parse_ll_by_period("2040vopt"))
+    attach_sssc(n, SSSC)
+    solve(n)
+    m = n.model
+    for side in ("lower", "upper"):
+        base = m.constraints[f"Line-ext-q_sssc-sssc_{side}"]
+        assert set(base.indexes["snapshot"].get_level_values(0)) == {2040}
+        assert f"Line-sssc_nom_2030-q_sssc-{side}" in m.constraints

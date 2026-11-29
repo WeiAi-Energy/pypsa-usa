@@ -10,7 +10,8 @@ limits it to a share of the line's capacity ``s_nom`` (that of the last period, 
 
 - lies between ``sssc_nom_min`` and the next period's capacity (the last period's is
   ``sssc_nom``),
-- bounds ``|q_sssc|`` in that period's snapshots (with the iterative expansion's
+- bounds ``|q_sssc|`` in that period's snapshots, in place of pypsa-bill's bound by
+  ``sssc_nom``, which is kept for the last period's snapshots only (with the iterative expansion's
   method="slp", ``|q_sssc| <= sssc_nom_<period> - Vbar (S - Sbar)`` to first order in
   the period's line capacity ``S``, with the rating ``Sbar`` and SSSC voltage ``Vbar``
   of the last iterate that pypsa-bill stores: the SSSC need not grow with its line,
@@ -79,6 +80,26 @@ def _rating_shift(n: pypsa.Network, names: pd.Index, period):
     return shift.reindex(name=names, fill_value=empty), _da(at_ref)
 
 
+def _bound_compensation(n: pypsa.Network, ext: pd.Index, cap, period, sns: pd.Index, prefix: str) -> None:
+    """
+    Keep ``|q_sssc|`` of the snapshots of ``period`` within the SSSC capacity ``cap`` of the period.
+
+    With method="slp", ``|q| <= Q - Vbar (S - Sbar)`` to first order in the period's line
+    capacity ``S``.
+    """
+    m = n.model
+    c = n.components["Line"]
+    sns_p = sns[sns.get_level_values(0) == period]
+    q_p = m[COMPENSATION].sel(name=ext, snapshot=sns_p)
+    active = c.da.active.sel(name=ext, snapshot=sns_p)
+    lower, upper, slack = q_p + cap, q_p - cap, 0.0
+    shift, at_ref = _rating_shift(n, ext, period)
+    if shift is not None:
+        lower, upper, slack = lower - shift, upper + shift, at_ref
+    m.add_constraints(lower >= -slack, name=f"{prefix}lower", mask=active)
+    m.add_constraints(upper <= slack, name=f"{prefix}upper", mask=active)
+
+
 def add_period_sssc_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
     """
     Give extendable SSSCs a capacity per investment period (see the module docstring).
@@ -103,7 +124,12 @@ def add_period_sssc_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
     limited = ext[np.isfinite(ratio.to_numpy())]
     cost = static.loc[ext, "capital_cost_sssc"].astype(float)
     weights = n.investment_period_weightings.objective
-    q = m[COMPENSATION]
+
+    # pypsa-bill bounds |q_sssc| by sssc_nom in every snapshot (linearised in the last
+    # period's line capacity with method="slp"); each period's own bound replaces it below
+    base = [f"Line-ext-q_sssc-sssc_{side}" for side in ("lower", "upper")]
+    m.remove_constraints([name for name in base if name in m.constraints])
+    _bound_compensation(n, ext, nominal, last, sns, "Line-ext-q_sssc-sssc_")
 
     capacity = {last: nominal}
     objective = []
@@ -119,17 +145,7 @@ def add_period_sssc_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
         capacity[period] = cap
         m.add_constraints(cap - following <= 0, name=f"Line-{NOM}_{period}-monotonic")
 
-        # the compensation of the period's snapshots stays within the period's capacity;
-        # with method="slp", |q| <= Q - Vbar (S - Sbar) to first order in the line capacity
-        sns_p = sns[sns.get_level_values(0) == period]
-        q_p = q.sel(name=ext, snapshot=sns_p)
-        active = c.da.active.sel(name=ext, snapshot=sns_p)
-        lower, upper, slack = q_p + cap, q_p - cap, 0.0
-        shift, at_ref = _rating_shift(n, ext, period)
-        if shift is not None:
-            lower, upper, slack = lower - shift, upper + shift, at_ref
-        m.add_constraints(lower >= -slack, name=f"Line-{NOM}_{period}-q_sssc-lower", mask=active)
-        m.add_constraints(upper <= slack, name=f"Line-{NOM}_{period}-q_sssc-upper", mask=active)
+        _bound_compensation(n, ext, cap, period, sns, f"Line-{NOM}_{period}-q_sssc-")
 
         # sssc_nom_<period> <= sssc_nom_max_pu * s_nom_<period>
         line_capacity = period_capacity_variable(c.name, "s_nom", period)
