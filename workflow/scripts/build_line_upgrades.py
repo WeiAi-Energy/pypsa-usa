@@ -17,7 +17,10 @@ grouped by voltage class ``v``. For each class (line, v) this writes
 and per model line the new-build voltage ``v_new`` (500 kV, or with ``lines.voltage_factor``
 the highest class of the line), the impedance factor ``kappa`` (susceptance per MW of a new
 circuit of the ``lines.types`` type at ``v_new`` relative to the line's) and ``dlr_new_cost``,
-the annual DLR cost per MW of new-build capacity (one new circuit of ``v_new``).
+the annual DLR cost per MW of new-build capacity (one new circuit of ``v_new``). With
+``lines.voltage_factor`` and ``lines.regional_costs`` also ``new_build_cost_factor``, which
+turns the line's ``capital_cost`` (the capacity-weighted cost of its base lines, each at
+its own voltage) into the cost of new circuits at ``v_new`` along the same routes.
 
 The hourly table holds per class the relative static rating ``slr`` and the DLR gap
 ``gap = min(dlr, 1.3) - slr``, both the class's s_nom-weighted mean of its base lines (the
@@ -168,6 +171,35 @@ def impedance_factors(
     return kappa, s_new
 
 
+def new_build_cost_factors(
+    members: pd.DataFrame,
+    unit_cost: pd.Series,
+    v_new: pd.Series,
+    exponent: float,
+) -> pd.Series:
+    """
+    Factor on each model line's ``capital_cost`` that prices its new build at ``v_new``.
+
+    With ``lines.voltage_factor`` the unit cost of a base line ``i`` is ``u_i r(v_i)``, its
+    route cost ``u_i`` times ``r(v) = (v / 500)^exponent``, and clustering gives the model line
+    the capacity-weighted mean ``sum_i w_i u_i r(v_i)`` (``unit_cost`` holds ``u_i r(v_i)``).
+    New circuits are built at ``v_new`` along the same routes, ``sum_i w_i u_i r(v_new)``; the
+    factor is the ratio of the two. 1 where no base line of the model line has a unit cost.
+    """
+    from regional_cost import voltage_ratio
+
+    unit = unit_cost.reindex(members.base).to_numpy(dtype=float)
+    priced = np.isfinite(unit) & (unit > 0)
+    m = members.loc[priced, ["line", "v", "share"]].assign(unit=unit[priced])
+    own = m.share * m.unit
+    route = own / voltage_ratio(m.v.to_numpy(), exponent)
+    at_own = own.groupby(m.line).sum()
+    at_route = route.groupby(m.line).sum()
+    lines = at_own.index
+    factor = at_route / at_own * voltage_ratio(v_new.reindex(lines).to_numpy(), exponent)
+    return factor.reindex(v_new.index).fillna(1.0)
+
+
 def class_weights(members: pd.DataFrame, base_order: pd.Index, classes: pd.MultiIndex):
     """Sparse (classes x base lines) matrix of the class weights, in the order of ``base_order``."""
     col = pd.Series(np.arange(len(base_order)), index=base_order).reindex(members.base).to_numpy()
@@ -240,6 +272,18 @@ def build_line_upgrades(
             "dlr_new_cost": a_dlr * float(dlr["capex"]) * (lines.length / KM_PER_MILE) / s_new,
         },
     ).rename_axis("line")
+    # capital_cost prices the line's voltage mix; its new circuits, of v_new, cost r(v_new)
+    if voltage_factor and cost_model is not None:
+        from regional_cost import BRANCH_CAPEX_COL
+
+        unit_cost = base_network.lines[BRANCH_CAPEX_COL].astype(float)
+        unit_cost.index = unit_cost.index.astype(str)
+        per_line["new_build_cost_factor"] = new_build_cost_factors(
+            members,
+            unit_cost,
+            v_new,
+            cost_model.voltage_exponent,
+        )
 
     # hourly ratings per class
     classes = table.index

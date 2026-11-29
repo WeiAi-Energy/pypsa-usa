@@ -165,3 +165,29 @@ def test_shares_do_not_decrease_over_periods():
     rho = n.model[f"{PREFIX}-rho"].solution.sel(name="ac").sum("slot").to_pandas()
     assert rho.iloc[1] >= rho.iloc[0] - 1e-9
     assert n.lines.at["ac", "reconductored_2030_opt"] <= n.lines.at["ac", "reconductored_opt"] + 1e-6
+
+
+def test_new_build_priced_at_v_new_and_cost_limits_rescaled():
+    n = triangle()
+    n.add("GlobalConstraint", "lc", type="transmission_expansion_cost_limit", sense="<=", constant=1.1 * 100.0 * 50.0)
+    classes, per_line, hourly = upgrade_data(n)
+    per_line["new_build_cost_factor"] = 0.5
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=False)
+    assert n.lines.at["ac", "capital_cost"] == pytest.approx(25.0)
+    assert n.lines.at["ac", "capital_cost_voltage_mix"] == pytest.approx(50.0)
+    # c1.1 of today's network, now valued at the new-build cost
+    assert n.global_constraints.at["lc", "constant"] == pytest.approx(1.1 * 100.0 * 25.0)
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=False)  # applied once
+    assert n.lines.at["ac", "capital_cost"] == pytest.approx(25.0)
+
+
+def test_upgrades_off_still_set_new_build_impedance_and_cost():
+    """The switches change the upgrades only: new build keeps its v_new impedance and cost."""
+    n = triangle()
+    classes, per_line, hourly = upgrade_data(n, kappa=0.8)
+    per_line["new_build_cost_factor"] = 0.5
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=False, dlr=False)
+    assert n.lines.at["ac", "impedance_factor"] == pytest.approx(0.8)
+    assert n.lines.at["ac", "capital_cost"] == pytest.approx(25.0)
+    assert getattr(n, "line_upgrades", None) is None
+    assert n.lines.s_nom_uprate_max.fillna(0.0).eq(0.0).all()

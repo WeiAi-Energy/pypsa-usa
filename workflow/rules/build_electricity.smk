@@ -1488,15 +1488,6 @@ rule build_dynamic_line_rating:
         "../scripts/build_dynamic_line_rating.py"
 
 
-def line_upgrades_enabled():
-    """Reconductoring or DLR investment (lines.reconductoring / lines.dlr) is switched on."""
-    lines = config["lines"]
-    return bool(
-        lines.get("reconductoring", {}).get("enable", False)
-        or lines.get("dlr", {}).get("enable", False)
-    )
-
-
 def dlr_investment_enabled():
     """DLR investment (lines.dlr) is switched on."""
     return bool(config["lines"].get("dlr", {}).get("enable", False))
@@ -1513,9 +1504,12 @@ def line_upgrade_files(wildcards):
     """Inputs of solve_network for reconductoring and DLR investment, or none.
 
     They need the HIFLD line ratings (interconnect usa, transmission_network hifld and
-    a weather year in LINE_RATING_YEARS); other setups solve without upgrades.
+    a weather year in LINE_RATING_YEARS); other setups solve without upgrades. They are
+    passed with reconductoring and DLR off as well: the impedance and (with
+    lines.voltage_factor) the cost of new build at its new-build voltage come with them,
+    so that the switches change the upgrades only.
     """
-    if not line_upgrades_enabled() or line_rating_kind(wildcards) is None:
+    if line_rating_kind(wildcards) is None:
         return {}
     stem = (
         f"{wildcards.interconnect}/line_upgrades_{line_rating_year()}"

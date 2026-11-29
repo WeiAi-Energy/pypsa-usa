@@ -10,7 +10,7 @@ import pytest
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from build_line_upgrades import KM_PER_MILE, annual_factor, build_line_upgrades
+from build_line_upgrades import KM_PER_MILE, annual_factor, build_line_upgrades, new_build_cost_factors
 from constants import HOURS_PER_YEAR
 
 YEAR = 2013
@@ -122,3 +122,24 @@ def test_unlisted_voltage_class_is_refused(setup):
     base.lines.loc["0", "v_nom"] = 69.0
     with pytest.raises(ValueError, match="69"):
         build(setup)
+
+
+def test_new_build_cost_factor_prices_new_circuits_at_v_new():
+    """capital_cost holds sum w_i u_i r(v_i); new circuits along the same routes cost sum w_i u_i r(v_new)."""
+    members = pd.DataFrame(
+        {"base": ["0", "1", "2"], "line": ["ab", "ab", "cd"], "v": [138.0, 345.0, 230.0], "share": [0.25, 0.75, 1.0]},
+    )
+    route = pd.Series({"0": 100.0, "1": 200.0, "2": 50.0})
+    exponent = -1.0  # r(v) = 500 / v
+
+    def r(v):
+        return (v / 500.0) ** exponent
+
+    unit = route * pd.Series({"0": r(138.0), "1": r(345.0), "2": r(230.0)})
+    v_new = pd.Series({"ab": 345.0, "cd": 230.0, "ef": 500.0})
+    factor = new_build_cost_factors(members, unit, v_new, exponent)
+    mix = 0.25 * 100.0 * r(138.0) + 0.75 * 200.0 * r(345.0)
+    assert factor["ab"] == pytest.approx((0.25 * 100.0 + 0.75 * 200.0) * r(345.0) / mix)
+    assert factor["ab"] < 1.0  # the 138 kV share made the mix dearer than 345 kV circuits
+    assert factor["cd"] == pytest.approx(1.0)  # one voltage, built at it
+    assert factor["ef"] == 1.0  # no priced base line

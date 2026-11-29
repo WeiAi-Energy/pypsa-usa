@@ -28,7 +28,10 @@ and ``rho + d_o`` (the share still untouched, inverted) do not decrease, nor doe
 Costs, per period and as PyPSA weights investment: ``reconductor_cost * rho`` and
 ``dlr_cost * (d_o + d_r)`` per class, ``dlr_new_cost * e`` per line, less the
 ``capital_cost * R`` PyPSA charges for the uprate as part of ``s_nom``. Neither the
-uprate nor DLR counts against ``lv``/``lc`` limits (pypsa-bill).
+uprate nor DLR counts against ``lv``/``lc`` limits (pypsa-bill). New build is a parallel
+circuit at ``v_new``: its impedance factor, and with ``lines.voltage_factor`` its
+``capital_cost`` (``new_build_cost_factor``), are those of that voltage rather than of the
+line's voltage mix.
 
 In the final solve of the iterative expansion the lines are fixed: the uprate per period
 is held at the last iterate (``s_nom_uprate_opt``), the classes it is spread over and the
@@ -50,6 +53,9 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "LineUpgrade"  # not "Line-...": PyPSA maps Line-<attr> variables onto n.lines
 BASE_COLUMN = "s_nom_upgrade_base"
+# capital_cost before attach_line_upgrades priced new build at v_new: the cost of the line's voltage mix
+MIX_COST_COLUMN = "capital_cost_voltage_mix"
+COST_LIMIT_TYPES = ["transmission_expansion_cost_limit", "transmission_expansion_cost_limit_per_period"]
 UPRATE = "s_nom_uprate"
 # investment periods of the upgrade variables ("period" is a level of the snapshots)
 DIM = "upgrade_period"
@@ -125,9 +131,21 @@ def attach_line_upgrades(
     reconductor: bool,
     dlr: bool,
 ) -> None:
-    """Attach the upgrade data to ``n`` and set the pypsa-bill uprate and impedance factor of its lines."""
+    """
+    Attach the upgrade data to ``n`` and set the pypsa-bill uprate and impedance factor of its lines.
+
+    New build is a circuit of ``v_new`` in its impedance (``kappa``) and, with
+    ``lines.voltage_factor``, its cost, whether or not reconductoring or DLR is on: the
+    switches change the upgrades only, not what new lines are.
+    """
     lines = n.lines
     n.lines[BASE_COLUMN] = lines.s_nom.astype(float)
+    per_line = per_line.copy()
+    per_line.index = per_line.index.astype(str)
+    n.lines["impedance_factor"] = per_line["kappa"].reindex(lines.index.astype(str)).fillna(1.0).to_numpy()
+    if "new_build_cost_factor" in per_line and MIX_COST_COLUMN not in lines:
+        factor = per_line["new_build_cost_factor"].reindex(lines.index.astype(str)).fillna(1.0)
+        _reprice_new_build(n, pd.Series(factor.to_numpy(), index=lines.index))
     classes = classes[classes.index.get_level_values("line").astype(str).isin(lines.index.astype(str))]
     if classes.empty or not (reconductor or dlr):
         return
@@ -135,8 +153,6 @@ def attach_line_upgrades(
     gap.columns = gap.columns.str.removeprefix("gap|")
     data = LineUpgrades(classes, per_line, gap, reconductor, dlr)
 
-    kappa = data.per_line["kappa"].reindex(lines.index).fillna(1.0)
-    n.lines["impedance_factor"] = kappa
     if reconductor:
         uprate = data.uprate.sum("slot").to_pandas().reindex(lines.index).fillna(0.0)
         n.lines["s_nom_uprate_max"] = uprate.where(lines.s_nom_extendable, 0.0)
@@ -145,6 +161,32 @@ def attach_line_upgrades(
         f"Line upgrades on {len(data.names)} lines ({int(data.valid.sum())} voltage classes): reconductoring "
         f"{'on' if reconductor else 'off'} ({float(data.uprate.where(data.valid).sum()):,.0f} MW), DLR "
         f"{'on' if dlr else 'off'}.",
+    )
+
+
+def _reprice_new_build(n: pypsa.Network, factor: pd.Series) -> None:
+    """
+    Multiply the lines' ``capital_cost`` by ``factor``, keeping the cost limits' meaning.
+
+    ``prepare_network`` sets an ``lc`` limit to a multiple of today's network at
+    ``capital_cost`` (lines' ``s_nom`` and AC/DC links' ``p_nom``); its constant is rescaled to
+    today's network at the new costs, so that e.g. ``c1.0`` still allows no expansion.
+    """
+    lines = n.lines
+    links = n.links[n.links.carrier.isin(["AC", "DC"])] if not n.links.empty else n.links
+    link_ref = float(links.p_nom @ links.capital_cost) if not links.empty else 0.0
+    old = lines.capital_cost.astype(float)
+    new = old * factor
+    n.lines[MIX_COST_COLUMN] = old
+    n.lines["capital_cost"] = new
+    before, after = float(lines.s_nom @ old) + link_ref, float(lines.s_nom @ new) + link_ref
+    glcs = n.global_constraints
+    cost_limits = glcs.index[glcs.type.isin(COST_LIMIT_TYPES) & np.isfinite(glcs.constant.astype(float))]
+    if before > 0 and len(cost_limits):
+        n.global_constraints.loc[cost_limits, "constant"] *= after / before
+    logger.info(
+        f"New build priced at its new-build voltage: capital_cost x{factor.min():.2f}..{factor.max():.2f} "
+        f"(today's lines {after / before if before > 0 else 1.0:.3f}x as costly; {len(cost_limits)} cost limits rescaled).",
     )
 
 

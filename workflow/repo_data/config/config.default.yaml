@@ -326,10 +326,12 @@ lines:
   length_factor: 1.25                      # multiplier on geographic length to account for routing/right-of-way
   regional_costs: true                     # price AC lines/HVDC links by ReEDS county-pair route cost (region, terrain, detour) per great-circle km; false = national HVAC/HVDC overhead cost per routed km
   # With regional_costs, scale the AC line cost by voltage class, (kV/500)^b fitted to
-  # ReEDS rev_transmission_basecost. Off by default: it makes lines below 500 kV much
-  # dearer (x1.4 at 345 kV, x1.9 at 230 kV, x2.9 at 138 kV), while the ReEDS tables, and
-  # the transport model, price all new AC capacity as 500 kV lines.
-  voltage_factor: false                    # true = scale by voltage class; false = price every line at 500 kV
+  # ReEDS rev_transmission_basecost. It makes lines below 500 kV much dearer (x1.4 at
+  # 345 kV, x1.9 at 230 kV, x2.9 at 138 kV), while the ReEDS tables, and the transport
+  # model, price all new AC capacity as 500 kV lines. With the HIFLD line ratings (below),
+  # whether or not reconductoring/DLR is on, new build is a circuit of the line's highest
+  # class, in impedance and in cost.
+  voltage_factor: true                     # true = scale by voltage class; false = price every line at 500 kV
   # Reconductoring and DLR investment (needs pypsa-bill and the HIFLD line ratings: interconnect
   # usa, transmission_network: hifld, renewable_weather_years: [2012]). The base lines of each
   # model line are grouped by voltage class; the optimisation chooses per class and period the
