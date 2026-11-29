@@ -20,9 +20,11 @@ import pypsa
 import xarray as xr
 from opts.bidirectional_link import bidirectional_pairs
 from pypsa.optimization.staged import (
+    UPRATE,
     capacity_variables,
     period_capacity_column,
     period_capacity_variable,
+    uprate_terms,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,6 +80,24 @@ def installed_capacity(c, branches: pd.Index, nom: str, period: int, last: int) 
     if period != last and col in c.static:
         installed = c.static.loc[branches, col].fillna(installed)
     return installed
+
+
+def installed_uprate(c, branches: pd.Index, period: int, last: int) -> pd.Series:
+    """
+    Uprate of the fixed ``branches`` in ``period`` (zero for links and lines without one).
+
+    The value of the last solve, ``s_nom_uprate_opt`` (``s_nom_uprate_<period>_opt`` for an
+    earlier period where there is one), which the final solve of the iterative expansion
+    holds.
+    """
+    uprate = pd.Series(0.0, index=branches)
+    if c.name != "Line" or f"{UPRATE}_opt" not in c.static:
+        return uprate
+    uprate = c.static.loc[branches, f"{UPRATE}_opt"].astype(float).fillna(0.0)
+    col = period_capacity_column(UPRATE, period)
+    if period != last and col in c.static:
+        uprate = c.static.loc[branches, col].astype(float).fillna(uprate)
+    return uprate
 
 
 def vintaged_branches(names, periods) -> pd.Index:
@@ -150,7 +170,8 @@ def add_period_transmission_limits(n: pypsa.Network, snapshots: pd.Index) -> Non
     - one constraint per per-period GlobalConstraint, which caps the length- or
       cost-weighted capacity of the AC lines and AC/DC links active in its period: each
       staged branch with its capacity of the period, every other extendable branch with
-      its single capacity, and the fixed ones as a constant.
+      its single capacity, and the fixed ones as a constant. As in pypsa-bill's lv/lc
+      limits, the uprate of a line (``s_nom_uprate``, reconductoring) does not count.
 
     PyPSA's final iteration of ``optimize_transmission_expansion_iteratively`` fixes the
     lines at ``s_nom_opt``; pypsa-bill keeps their earlier-period flows within
@@ -178,13 +199,19 @@ def add_period_transmission_limits(n: pypsa.Network, snapshots: pd.Index) -> Non
                 continue
             active = c.get_active_assets(investment_period=period)
             branches = _transmission(c).intersection(active.index[active])
+            weight = c.static[attr].astype(float)
             for capacity, names in capacity_variables(n, c_name, period, periods):
                 ext = names.intersection(branches)
                 if not ext.empty:
-                    lhs.append((_da(c.static.loc[ext, attr]) * capacity.sel(name=ext)).sum())
+                    lhs.append((_da(weight[ext]) * capacity.sel(name=ext)).sum())
+                    if c_name == "Line":
+                        # as pypsa-bill's lv/lc: capacity added without changing the
+                        # impedance (reconductoring) does not count
+                        lhs.extend(uprate_terms(n, period, periods, -weight, ext))
                     branches = branches.difference(ext)
             installed = installed_capacity(c, branches, nom, period, last)
-            constant += float(installed @ c.static.loc[branches, attr])
+            installed = installed - installed_uprate(c, branches, period, last)
+            constant += float(installed @ weight[branches])
         if not lhs:
             continue
         m.add_constraints(linopy.merge(lhs), "<=", glc.constant - constant, name=f"GlobalConstraint-{name}")

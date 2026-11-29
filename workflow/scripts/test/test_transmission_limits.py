@@ -261,3 +261,47 @@ def test_vintaged_links_keep_their_own_capacity():
     assert n.links.at["ab_2040", "p_nom_opt"] == pytest.approx(30)
     assert n.links["p_nom_2030_opt"].to_dict() == pytest.approx({"ab": 120, "ab_2040": 0})
     assert n.links_t.p0.loc[2040].sum(axis=1).max() == pytest.approx(150)
+
+
+needs_uprate = pytest.mark.skipif(
+    "s_nom_uprate_max" not in pypsa.Network().lines.columns,
+    reason="needs pypsa-bill (Line attribute s_nom_uprate_max)",
+)
+
+
+@needs_uprate
+def test_uprate_does_not_count_against_period_limits():
+    """As pypsa-bill's lv: reconductoring (s_nom_uprate) adds capacity outside the per-period limits."""
+    n = two_bus_network()
+    set_transmission_limit_by_period(n, parse_ll_by_period("2030v1.1+2040v1.1"))
+    n.lines["s_nom_uprate_max"] = 100.0
+    solve(n)
+    # 10 MW of new circuits within the limit, 100 MW of uprate on top
+    assert n.lines.at["ab", "s_nom_2030_opt"] == pytest.approx(200)
+    assert n.lines.at["ab", "s_nom_2040_opt"] == pytest.approx(210)
+    assert n.lines.at["ab", "s_nom_uprate_opt"] == pytest.approx(100)
+    # the new circuits do not decrease: 200 - 100 - R_2030 <= 10
+    assert 90 - 1e-6 <= n.lines.at["ab", "s_nom_uprate_2030_opt"] <= 100 + 1e-6
+
+
+@needs_uprate
+def test_final_solve_takes_the_held_uprate_out_of_period_limits():
+    """The final solve fixes the line with its uprate; only the rest counts against the link still extendable."""
+    n = two_bus_network()
+    # an AC link: the final solve fixes the lines and DC links only
+    n.add("Link", "ab-link", bus0="a", bus1="b", carrier="AC", p_min_pu=-1, length=100, capital_cost=1.0)
+    set_transmission_limit_by_period(n, parse_ll_by_period("2030v1.1+2040v1.1"))
+    n.lines["s_nom_uprate_max"] = 100.0
+    mark_staged_transmission(n)
+    status, _ = n.optimize.optimize_transmission_expansion_iteratively(
+        multi_investment_periods=True,
+        solver_name="highs",
+        extra_functionality=lambda n, snapshots: add_period_transmission_limits(n, snapshots),
+        max_iterations=2,
+    )
+    assert status == "ok"
+    assert n.lines.at["ab", "s_nom_opt"] == pytest.approx(210)
+    assert n.lines.at["ab", "s_nom_uprate_opt"] == pytest.approx(100)
+    # the fixed line uses the whole limit with its 10 MW of new circuits, not 110 MW
+    assert "Link-p_nom" in n.model.variables
+    assert n.links.at["ab-link", "p_nom_opt"] == pytest.approx(0, abs=1e-6)
