@@ -1369,7 +1369,19 @@ def compute_corrected_curtailment(n, groupby=None):
             )
             period_results[period] = grouped.set_axis(idx)
         else:
-            grouping_result = groupby(n, "Generator", nice_names=True)
+            if callable(groupby):
+                grouping_result = groupby(n, "Generator", nice_names=True)
+            else:
+                # column names, as n.statistics(groupby=[...]): "name" is the index and
+                # carriers carry their nice names, as in the statistics index
+                gens = n.generators.loc[active_gens]
+                nice = n.carriers.nice_name.where(n.carriers.nice_name.astype(bool), n.carriers.index.to_series())
+                columns = {
+                    "name": pd.Series(gens.index, index=gens.index),
+                    "carrier": gens.carrier.map(nice).fillna(gens.carrier),
+                }
+                keys = [groupby] if isinstance(groupby, str) else list(groupby)
+                grouping_result = [columns.get(k, gens.get(k)).rename(k) for k in keys]
             if isinstance(grouping_result, list):
                 grouping = [g.loc[active_gens] if hasattr(g, "loc") else g for g in grouping_result]
             else:
