@@ -808,15 +808,18 @@ def plot_generator_data_panel(
     # Create a figure and subplots with 2 rows and 2 columns
     fig, axes = plt.subplots(3, 2, figsize=(10, 12))
 
-    # Plot on each subplot
+    # Plot on each subplot. Error bars are +-2 standard errors of the mean (about the 95%
+    # interval of seaborn's default bootstrap, which is slow over tens of thousands of units)
+    errorbar = ("se", 2)
     sns.lineplot(
         data=get_generator_marginal_costs(n),
         x="timestep",
         y="Value",
         hue="Carrier",
         ax=axes[0, 0],
+        errorbar=errorbar,
     )
-    sns.barplot(data=df_capex_expand, x="carrier", y="capital_cost", ax=axes[0, 1])
+    sns.barplot(data=df_capex_expand, x="carrier", y="capital_cost", ax=axes[0, 1], errorbar=errorbar)
     sns.boxplot(data=df_efficiency, x="carrier", y="efficiency", ax=axes[1, 0])
 
     # Create line plot of declining capital costs
@@ -826,6 +829,7 @@ def plot_generator_data_panel(
         y="capital_cost",
         hue="carrier",
         ax=axes[2, 0],
+        errorbar=errorbar,
     )
 
     cf_profiles = n.get_switchable_as_dense("Generator", "p_max_pu")
@@ -945,32 +949,35 @@ def plot_fuel_costs(
 
     color_palette = n.carriers.color.to_dict()
 
-    # plot error plot of all fuels
-    df = fuel_costs.droplevel(["bus", "Generator"]).T.resample("D").mean().reset_index().melt(id_vars="timestep")
-    sns.lineplot(
-        data=df,
-        x="timestep",
-        y="value",
-        hue="carrier",
-        ax=axs[0],
-        legend=True,
-        palette=color_palette,
-    )
+    # daily means per generator, without the days no snapshot falls on (representative periods)
+    daily = fuel_costs.T.resample("D").mean().dropna(how="all")
+
+    # mean over the generators of each fuel, with +-2 standard errors (about the 95%
+    # confidence interval of seaborn's bootstrap, which over tens of thousands of
+    # generators took more than an hour)
+    by_carrier = daily.T.groupby(level="carrier")
+    mean, spread = by_carrier.mean().T, 2 * by_carrier.sem().T.fillna(0.0)
+    for carrier in mean.columns:
+        color = color_palette.get(carrier)
+        axs[0].plot(mean.index, mean[carrier], marker="o", color=color, label=carrier)
+        axs[0].fill_between(
+            mean.index,
+            mean[carrier] - spread[carrier],
+            mean[carrier] + spread[carrier],
+            color=color,
+            alpha=0.2,
+        )
+    axs[0].legend(title="carrier")
     (axs[0].set_title("Daily Average Fuel Costs [$/MWh]"),)
     (axs[0].set_xlabel(""),)
     (axs[0].set_ylabel("$/MWh"),)
 
-    # plot bus fuel prices for each fuel
+    # plot bus fuel prices for each fuel, all buses in one call
     for i, fuel in enumerate(fuels):
         nice_name = n.carriers.at[fuel, "nice_name"]
-        df = fuel_costs.loc[fuel, :, :].droplevel("Generator").T.resample("D").mean().T.groupby(level=0).mean().T
-        sns.lineplot(
-            data=df,
-            legend=False,
-            palette="muted",
-            dashes=False,
-            ax=axs[i + 1],
-        )
+        df = daily.loc[:, fuel].T.groupby(level="bus").mean().T
+        axs[i + 1].set_prop_cycle(color=sns.color_palette("muted"))
+        axs[i + 1].plot(df.index, df.to_numpy(), marker="o", markersize=2, linewidth=0.8)
         (axs[i + 1].set_title(f"Daily Average {nice_name} Fuel Costs per Bus [$/MWh]"),)
         (axs[i + 1].set_xlabel(""),)
         (axs[i + 1].set_ylabel("$/MWh"),)
