@@ -25,6 +25,7 @@ Emission charts for:
 """
 
 import logging
+from itertools import pairwise
 
 import geopandas as gpd
 import matplotlib.pyplot as plt
@@ -358,30 +359,65 @@ def _add_capacity_legends(
     bus_scale,
     line_scale,
     *,
-    bbox_anchor=(1, 1),
+    bbox_anchor=(1.02, 1),
 ) -> None:
-    """Attach the standard capacity-map legends (sizes + carrier patches)."""
+    """
+    Attach the capacity-map legends right of ``ax``, stacked top-down: bus sizes, line sizes, carriers.
+
+    The bus size circles are drawn at map scale, so they can be larger than their legend
+    rows: the row spacing is set from the drawn radii (just enough for neighbouring circles
+    not to touch), and the next legend starts below the last circle rather than below the
+    legend's box. Call after the layout is final (tight_layout); positions are in axes
+    coordinates.
+    """
     legend_kwargs = {"loc": "upper left", "frameon": False}
     bus_sizes = [5000, 10e3, 50e3]  # MW
     line_sizes = [2000, 5000]  # MW
+    x, top = bbox_anchor
+    # map axes take their final (equal-aspect) size only when drawn: apply it first, or
+    # the circle sizes and the axes-fraction offsets below refer to a taller axis
+    for axis in fig.axes:
+        axis.apply_aspect()
+    renderer = fig.canvas.get_renderer()
+    points = fig.dpi / 72 / ax.bbox.height  # one point in axes fraction (vertical)
 
-    add_legend_circles(
-        ax,
-        [s / bus_scale for s in bus_sizes],
-        [f"{s / 1000:.0f} GW" for s in bus_sizes],
-        legend_kw={"bbox_to_anchor": bbox_anchor, "labelspacing": 3, **legend_kwargs},
-    )
-    add_legend_lines(
+    def circles(spacing):
+        return add_legend_circles(
+            ax,
+            [s / bus_scale for s in bus_sizes],
+            [f"{s / 1000:.0f} GW" for s in bus_sizes],
+            legend_kw={"bbox_to_anchor": (x, top), "labelspacing": spacing, "title": "Capacity", **legend_kwargs},
+        )
+
+    # draw once to read the circle radii (points), then space the rows by them
+    legend = circles(1.0)
+    radii = [h.get_radius() for h in legend.legend_handles]
+    fontsize = legend.prop.get_size_in_points()
+    legend.remove()
+    gap = 2.0  # points between neighbouring circles
+    needed = max((r0 + r1 + gap) / fontsize - 1.0 for r0, r1 in pairwise(radii)) if len(radii) > 1 else 0.5
+    legend = circles(max(needed, 0.5))
+
+    def below(legend, overflow=0.0):
+        extent = legend.get_window_extent(renderer).transformed(ax.transAxes.inverted())
+        return extent.y0 - (overflow + 6.0) * points
+
+    # the last circle reaches below its row (about one font size high) by radius - fontsize / 2
+    lines = add_legend_lines(
         ax,
         [s / line_scale for s in line_sizes],
         [f"{s / 1000:.0f} GW" for s in line_sizes],
-        legend_kw={"bbox_to_anchor": (bbox_anchor[0], bbox_anchor[1] - 0.2), **legend_kwargs},
+        legend_kw={
+            "bbox_to_anchor": (x, below(legend, max(radii[-1] - fontsize / 2, 0.0) if radii else 0.0)),
+            "title": "Transmission",
+            **legend_kwargs,
+        },
     )
     add_legend_patches(
         ax,
         bus_colors,
         nice_names,
-        legend_kw={"bbox_to_anchor": (bbox_anchor[0], 0), **legend_kwargs, "loc": "lower left"},
+        legend_kw={"bbox_to_anchor": (x, below(lines)), **legend_kwargs},
     )
 
 
@@ -421,10 +457,9 @@ def plot_capacity_map(
         line_norm=line_norm,
         flow=flow,
     )
-    _add_capacity_legends(fig, ax, artifacts["bus_colors"], artifacts["nice_names"], bus_scale, line_scale)
-
     ax.set_title(title or "Capacity (MW)", fontsize=TITLE_SIZE, pad=20)
-    fig.tight_layout()
+    fig.tight_layout(rect=[0, 0, 0.8, 1])
+    _add_capacity_legends(fig, ax, artifacts["bus_colors"], artifacts["nice_names"], bus_scale, line_scale)
     return fig, ax
 
 
@@ -571,7 +606,11 @@ def plot_capacity_map_by_horizon(
         )
         ax.set_title(f"{horizon}", fontsize=TITLE_SIZE)
 
-    # Attach a single shared legend on the rightmost axis.
+    kind_titles = {"base": "Base", "optimal": "Optimal", "new": "New"}
+    fig.suptitle(create_title(f"{kind_titles[kind]} Network Capacities by Horizon", **wildcards), fontsize=TITLE_SIZE)
+    fig.tight_layout(rect=[0, 0, 0.9, 0.97])
+
+    # A single shared legend right of the rightmost axis, once the layout is final.
     if artifacts is not None:
         _add_capacity_legends(
             fig,
@@ -581,10 +620,6 @@ def plot_capacity_map_by_horizon(
             bus_scale,
             line_scale,
         )
-
-    kind_titles = {"base": "Base", "optimal": "Optimal", "new": "New"}
-    fig.suptitle(create_title(f"{kind_titles[kind]} Network Capacities by Horizon", **wildcards), fontsize=TITLE_SIZE)
-    fig.tight_layout(rect=[0, 0, 0.9, 0.97])
     fig.savefig(save, bbox_inches="tight")
     plt.close()
 
