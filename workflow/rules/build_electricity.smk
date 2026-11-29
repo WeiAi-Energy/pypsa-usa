@@ -34,16 +34,16 @@ rule build_shapes:
         offshore_shapes_eez=DATA + "eez/conus_eez.shp",
         county_shapes=DATA + "counties/cb_2020_us_county_500k.shp",
     output:
-        country_shapes=GEOSPATIAL + "{interconnect}/country_shapes.geojson",
-        onshore_shapes=GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
-        offshore_shapes=GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
-        state_shapes=GEOSPATIAL + "{interconnect}/state_boundaries.geojson",
-        reeds_shapes=GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
-        county_shapes=GEOSPATIAL + "{interconnect}/county_shapes.geojson",
+        country_shapes=SHARED_GEOSPATIAL + "{interconnect}/country_shapes.geojson",
+        onshore_shapes=SHARED_GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
+        offshore_shapes=SHARED_GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
+        state_shapes=SHARED_GEOSPATIAL + "{interconnect}/state_boundaries.geojson",
+        reeds_shapes=SHARED_GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
+        county_shapes=SHARED_GEOSPATIAL + "{interconnect}/county_shapes.geojson",
     log:
-        LOGS + "build_shapes/{interconnect}.log",
+        SHARED_LOGS + "build_shapes/{interconnect}.log",
     benchmark:
-        BENCHMARKS + "{interconnect}/build_shapes"
+        SHARED_BENCHMARKS + "{interconnect}/build_shapes"
     threads: 1
     resources:
         walltime=config_provider("walltime", "build_shapes", default="00:30:00"),
@@ -52,7 +52,7 @@ rule build_shapes:
         "../scripts/build_shapes.py"
 
 
-HIFLD_GRID = NETWORKS + "hifld_base_grid/"
+HIFLD_GRID = SHARED_NETWORKS + "hifld_base_grid/"
 
 
 def base_grid_file(name):
@@ -96,8 +96,8 @@ rule build_hifld_grid:
     input:
         hifld_lines=DATA + "hifld/transmission_lines.geojson",
         county_population=DATA + "population/DECENNIALDHC2020.P1-Data.csv",
-        county_shapes=GEOSPATIAL + "usa/county_shapes.geojson",
-        state_shapes=GEOSPATIAL + "usa/state_boundaries.geojson",
+        county_shapes=SHARED_GEOSPATIAL + "usa/county_shapes.geojson",
+        state_shapes=SHARED_GEOSPATIAL + "usa/state_boundaries.geojson",
         be_bus=DATA + "breakthrough_network/base_grid/bus.csv",
         be_branch=DATA + "breakthrough_network/base_grid/branch.csv",
         be_bus2sub=DATA + "breakthrough_network/base_grid/bus2sub.csv",
@@ -113,9 +113,9 @@ rule build_hifld_grid:
         plant=HIFLD_GRID + "plant.csv",
         poi=HIFLD_GRID + "offshore_poi.csv",
     log:
-        LOGS + "build_hifld_grid.log",
+        SHARED_LOGS + "build_hifld_grid.log",
     benchmark:
-        BENCHMARKS + "build_hifld_grid"
+        SHARED_BENCHMARKS + "build_hifld_grid"
     threads: 1
     resources:
         mem_mb=16000,
@@ -152,22 +152,22 @@ rule build_base_network:
         bus2sub=base_grid_file("bus2sub"),
         sub=base_grid_file("sub"),
         offshore_poi=base_grid_file("offshore_poi"),
-        onshore_shapes=GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
-        offshore_shapes=GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
-        state_shapes=GEOSPATIAL + "{interconnect}/state_boundaries.geojson",
-        reeds_shapes=GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
-        county_shapes=GEOSPATIAL + "{interconnect}/county_shapes.geojson",
+        onshore_shapes=SHARED_GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
+        offshore_shapes=SHARED_GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
+        state_shapes=SHARED_GEOSPATIAL + "{interconnect}/state_boundaries.geojson",
+        reeds_shapes=SHARED_GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
+        county_shapes=SHARED_GEOSPATIAL + "{interconnect}/county_shapes.geojson",
         reeds_memberships="repo_data/ReEDS_Constraints/membership.csv",
     output:
-        bus2sub=BUSMAPS + "{interconnect}/bus2sub.csv",
-        sub=BUSMAPS + "{interconnect}/sub.csv",
-        bus_gis=GEOSPATIAL + "{interconnect}/bus_gis.csv",
-        lines_gis=GEOSPATIAL + "{interconnect}/lines_gis.csv",
-        network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        bus2sub=SHARED_BUSMAPS + "{interconnect}/bus2sub.csv",
+        sub=SHARED_BUSMAPS + "{interconnect}/sub.csv",
+        bus_gis=SHARED_GEOSPATIAL + "{interconnect}/bus_gis.csv",
+        lines_gis=SHARED_GEOSPATIAL + "{interconnect}/lines_gis.csv",
+        network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
     log:
-        LOGS + "create_network/{interconnect}.log",
+        SHARED_LOGS + "create_network/{interconnect}.log",
     benchmark:
-        BENCHMARKS + "{interconnect}/build_base_network"
+        SHARED_BENCHMARKS + "{interconnect}/build_base_network"
     threads: 1
     resources:
         mem_mb=5000,
@@ -185,15 +185,15 @@ rule build_bus_regions:
             "model_topology", "include", default=None
         ),
     input:
-        country_shapes=GEOSPATIAL + "{interconnect}/country_shapes.geojson",
-        county_shapes=GEOSPATIAL + "{interconnect}/county_shapes.geojson",
-        state_shapes=GEOSPATIAL + "{interconnect}/state_boundaries.geojson",
-        ba_region_shapes=GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
-        reeds_shapes=GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
-        offshore_shapes=GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
-        base_network=NETWORKS + "{interconnect}/elec_base_network.nc",
-        bus2sub=BUSMAPS + "{interconnect}/bus2sub.csv",
-        sub=BUSMAPS + "{interconnect}/sub.csv",
+        country_shapes=SHARED_GEOSPATIAL + "{interconnect}/country_shapes.geojson",
+        county_shapes=SHARED_GEOSPATIAL + "{interconnect}/county_shapes.geojson",
+        state_shapes=SHARED_GEOSPATIAL + "{interconnect}/state_boundaries.geojson",
+        ba_region_shapes=SHARED_GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
+        reeds_shapes=SHARED_GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
+        offshore_shapes=SHARED_GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
+        base_network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
+        bus2sub=SHARED_BUSMAPS + "{interconnect}/bus2sub.csv",
+        sub=SHARED_BUSMAPS + "{interconnect}/sub.csv",
     output:
         regions_onshore=GEOSPATIAL + "{interconnect}/regions_onshore.geojson",
         regions_offshore=GEOSPATIAL + "{interconnect}/regions_offshore.geojson",
@@ -245,8 +245,9 @@ if config["enable"].get("build_cutout", False):
             cutouts=config_provider("atlite", "cutouts"),
             interconnects=config_provider("atlite", "interconnects"),
         input:
-            regions_onshore=GEOSPATIAL + "{interconnect}/country_shapes.geojson",
-            regions_offshore=GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
+            regions_onshore=SHARED_GEOSPATIAL + "{interconnect}/country_shapes.geojson",
+            regions_offshore=SHARED_GEOSPATIAL
+            + "{interconnect}/offshore_shapes.geojson",
         output:
             protected("cutouts/" + CDIR + "{interconnect}_{cutout}.nc"),
         log:
@@ -445,8 +446,8 @@ rule build_renewable_profiles:
         reeds_sitemap=reeds_vre_input("sitemap"),
         reeds_cf=reeds_vre_input("cf"),
         reeds_interconnection=reeds_interconnection_input,
-        country_shapes=GEOSPATIAL + "{interconnect}/country_shapes.geojson",
-        offshore_shapes=GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
+        country_shapes=SHARED_GEOSPATIAL + "{interconnect}/country_shapes.geojson",
+        offshore_shapes=SHARED_GEOSPATIAL + "{interconnect}/offshore_shapes.geojson",
         cec_onwind="repo_data/geospatial/CEC_GIS/CEC_Wind_BaseScreen_epsg3310.tif",
         cec_solar="repo_data/geospatial/CEC_GIS/CEC_Solar_BaseScreen_epsg3310.tif",
         boem_osw="repo_data/geospatial/boem_osw_planning_areas.tif",
@@ -841,7 +842,7 @@ rule build_industry_demand:
     input:
         network=NETWORKS + "{interconnect}/elec_s{simpl}.nc",
         # county-level loads are matched to base buses, then mapped to cluster buses
-        base_network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        base_network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
         busmap_b=BUSMAPS + "{interconnect}/busmap_b.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
         demand_files=demand_raw_data,
@@ -1126,13 +1127,13 @@ rule add_electricity:
         reeds_memberships="repo_data/ReEDS_Constraints/membership.csv",
         regions_onshore=GEOSPATIAL + "{interconnect}/regions_onshore_s{simpl}.geojson",
         regions_offshore=GEOSPATIAL + "{interconnect}/regions_offshore_s{simpl}.geojson",
-        reeds_shapes=GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
+        reeds_shapes=SHARED_GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
         powerplants="resources/powerplants/powerplants.csv",
         # keyed by base-grid bus id, so it follows the selected grid (the HIFLD
         # build re-keys BE's plants onto HIFLD buses by coordinate)
         plants_breakthrough=base_grid_file("plant"),
         hydro_breakthrough=DATA + "breakthrough_network/base_grid/hydro.csv",
-        bus2sub=BUSMAPS + "{interconnect}/bus2sub.csv",
+        bus2sub=SHARED_BUSMAPS + "{interconnect}/bus2sub.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
         reg_cap_cost_diff=(
             "repo_data/costs/reg_cap_cost_diff_default.csv"
@@ -1191,9 +1192,9 @@ rule aggregate_to_substations:
         dollar_year=config_provider("costs", "dollar_year"),
         length_factor=config_provider("lines", "length_factor"),
     input:
-        bus2sub=BUSMAPS + "{interconnect}/bus2sub.csv",
-        sub=BUSMAPS + "{interconnect}/sub.csv",
-        network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        bus2sub=SHARED_BUSMAPS + "{interconnect}/bus2sub.csv",
+        sub=SHARED_BUSMAPS + "{interconnect}/sub.csv",
+        network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
         # Region/route-resolved 500 kV AC cost per county pair, and the
         # voltage-class and DC/AC cost relationships (both 2004 USD).
         transmission_distance_cost="repo_data/ReEDS_Constraints/transmission/transmission_distance_cost_500kVac_county.csv",
@@ -1267,7 +1268,7 @@ rule cluster_resources:
 
 rule build_servm_load_weights:
     input:
-        network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
         busmap_b=BUSMAPS + "{interconnect}/busmap_b.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
         region_map="repo_data/CPUC/servm_region_map.csv",
@@ -1458,7 +1459,7 @@ rule build_dynamic_line_rating:
         rating_year=r"\d{4}",
     input:
         dlr=DATA + "{line_rating}_{rating_year}.csv",
-        base_network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        base_network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
         busmap_b=BUSMAPS + "{interconnect}/busmap_b.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
         busmap_c=BUSMAPS + "{interconnect}/busmap_s{simpl}_{clusters}.csv",
@@ -1534,7 +1535,7 @@ rule build_line_upgrades:
     input:
         slr=DATA + "slr_{rating_year}.csv",
         dlr=DATA + "dlr_{rating_year}.csv",
-        base_network=NETWORKS + "{interconnect}/elec_base_network.nc",
+        base_network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
         busmap_b=BUSMAPS + "{interconnect}/busmap_b.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
         busmap_c=BUSMAPS + "{interconnect}/busmap_s{simpl}_{clusters}.csv",

@@ -7,6 +7,7 @@ from snakemake.remote.HTTP import RemoteProvider as HTTPRemoteProvider
 
 HTTP = HTTPRemoteProvider()
 
+import copy
 import os
 from os.path import normpath
 from itertools import chain
@@ -145,6 +146,14 @@ config["api"]["eia"] = os.environ.get("EIA_API_KEY") or config["api"].get("eia")
 # becoming a second, invisible source of configuration.
 validate(config, "schemas/config.schema.yaml", set_default=False)
 
+# Cases mode (rules/cases.smk): `cases:` maps case names to overrides of the rest
+# of the config. This top-level workflow then builds only what every case shares
+# (shapes, HIFLD grid, base network) under <run.name>/shared/, and each case is a
+# module instance of this Snakefile with its own merged config under
+# <run.name>/<case>/. The snapshot is taken before the parse below mutates config.
+CASES = config.get("cases") or {}
+COMMON_CONFIG = copy.deepcopy({k: v for k, v in config.items() if k != "cases"})
+
 
 def ll_wildcard(ll):
     """Encode a per-period line limit {2040: "v1.1", 2050: "v1.2"} as the wildcard "2040v1.1+2050v1.2"."""
@@ -159,13 +168,23 @@ config["scenario"]["ll"] = [ll_wildcard(ll) for ll in config["scenario"]["ll"]]
 
 run = config.get("run", {})
 RDIR = run["name"] + "/" if run.get("name") else ""
-CDIR = RDIR if not run.get("shared_cutouts") else ""
+if CASES:
+    RDIR += "shared/"
+# Run directory of the shapes, HIFLD grid and base network: this run's own,
+# except in a case, where rules/cases.smk points it at the shared one.
+SHARED_RDIR = run.get("shared_dir") or RDIR
+CDIR = SHARED_RDIR if not run.get("shared_cutouts") else ""
 
 LOGS = "logs/" + RDIR
 BENCHMARKS = "benchmarks/" + RDIR
 DATA = "data/"
 RESOURCES = "resources/" + RDIR if not run.get("shared_resources") else "resources/"
 RESULTS = "results/" + RDIR
+SHARED_RESOURCES = (
+    "resources/" + SHARED_RDIR if not run.get("shared_resources") else "resources/"
+)
+SHARED_LOGS = "logs/" + SHARED_RDIR
+SHARED_BENCHMARKS = "benchmarks/" + SHARED_RDIR
 
 # Category-first layout under RESOURCES (see also docs/source/about-usage.md).
 # Every grouped output file routes through one of these so the resources/
@@ -183,6 +202,11 @@ HEATING_COP = RESOURCES + "heating_cop/"
 TEMPERATURE = RESOURCES + "temperature/"
 POPULATION = RESOURCES + "population/"
 CO2 = RESOURCES + "co2/"
+# The same categories for the files every case shares (build_shapes,
+# build_hifld_grid, build_base_network); identical to the above outside cases mode.
+SHARED_NETWORKS = SHARED_RESOURCES + "networks/"
+SHARED_BUSMAPS = SHARED_RESOURCES + "busmaps/"
+SHARED_GEOSPATIAL = SHARED_RESOURCES + "geospatial/"
 
 
 include: "rules/common.smk"
@@ -343,22 +367,36 @@ def benchmark_figures(wildcards):
     return [RESULTS + "cpuc_benchmark/" + figure for figure in BENCHMARK_CPUC_OUTPUTS]
 
 
-rule all:
-    input:
-        #"repo_data/dag.jpg",
+def all_targets(wildcards):
+    """Every final output of this run; in cases mode, every case's (rules/cases.smk)."""
+    if CASES:
+        return case_targets("all", wildcards)
+    targets = (
         electricity_statistics,
         electricity_figures,
         sector_figures,
         validation_figures,
         benchmark_figures,
+    )
+    return list(chain.from_iterable(target(wildcards) for target in targets))
+
+
+rule all:
+    input:
+        #"repo_data/dag.jpg",
+        all_targets,
 
 
 rule data_model:
     input:
-        expand(
-            NETWORKS
-            + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}.nc",
-            **config["scenario"],
+        (
+            (lambda w: case_targets("data_model", w))
+            if CASES
+            else expand(
+                NETWORKS
+                + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}.nc",
+                **config["scenario"],
+            )
         ),
 
 
@@ -405,7 +443,7 @@ rule docs_figures:
         conventional_carriers=config_provider("electricity", "conventional_carriers"),
     input:
         base_network=expand(
-            NETWORKS + "{interconnect}/elec_base_network.nc",
+            SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
             interconnect=config["scenario"]["interconnect"],
         )[0],
         simpl_network=expand(
@@ -420,7 +458,7 @@ rule docs_figures:
         clustered_c=_docs_clustered(DOCS_CLUSTERS_N + "c"),
         clustered_a=_docs_clustered(DOCS_CLUSTERS_N + "a"),
         onshore_shapes=expand(
-            GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
+            SHARED_GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
             interconnect=config["scenario"]["interconnect"],
         )[0],
         solved_network=expand(
@@ -483,7 +521,7 @@ rule docs_simpl_resolutions:
         identity_clustered=_docs_simpl_clustered("", f"{DOCS_CLUSTERS_N}a"),
         county=_docs_county_inputs(),
         onshore_shapes=expand(
-            GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
+            SHARED_GEOSPATIAL + "{interconnect}/onshore_shapes.geojson",
             interconnect=config["scenario"]["interconnect"],
         )[0],
     params:
@@ -529,3 +567,8 @@ rule clean:
         shutil.rmtree("resources", ignore_errors=True)
         shutil.rmtree("results", ignore_errors=True)
         print("Data downloaded to data/ has not been cleaned.")
+
+
+if CASES:
+
+    include: "rules/cases.smk"

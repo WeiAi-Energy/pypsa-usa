@@ -60,6 +60,15 @@ properties:
       scenarios:
         description: Optional multi-scenario driver; see rules/common.smk config_provider.
         type: object
+      shared_dir:
+        description: Set by cases mode (rules/cases.smk), not by hand. Run directory holding the shapes, HIFLD grid and base network every case reads.
+        type: string
+
+  cases:
+    description: Cases mode (rules/cases.smk). Case name -> config overrides merged onto the rest of the config; every case runs in one snakemake invocation under <run.name>/<case>/.
+    type: object
+    additionalProperties:
+      type: [object, "null"]
 
   scenario:
     type: object
