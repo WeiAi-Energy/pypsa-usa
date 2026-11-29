@@ -594,7 +594,8 @@ def parse_clusters_wildcard(
     * ``Ns`` — "small": aggregate every carrier (one generator per carrier
       and cluster bus). This was the pre-2026-09 plain-integer behaviour.
     * ``Nc`` — aggregate all except conventional carriers.
-    * ``all`` — one cluster per bus, every carrier aggregated (no-op merge).
+    * ``all`` — one cluster per bus, every carrier aggregated (one generator per
+      carrier and bus, as ``Ns`` with N the bus count).
     """
     if cluster_wc == "all":
         return n_buses, aggregate_carriers, set()
@@ -616,14 +617,15 @@ def parse_clusters_wildcard(
 def is_noop_clustering(cluster_wc, n_clusters: int, n_buses: int, aggregate_carriers, transport_model: bool) -> bool:
     """Whether ``cluster_network`` can return the network unchanged.
 
-    Only when the buses stay as they are and no generator has to be merged: with
-    ``all``, or a cluster count equal to the bus count whose suffix aggregates no
-    carrier (``Na``). A plain ``N`` (or ``Nm``/``Ns``/``Nc``) equal to the bus count
-    still merges the generators of its carriers per bus.
+    Only when the buses stay as they are and no generator has to be merged: a
+    cluster count equal to the bus count whose suffix aggregates no carrier
+    (``Na``, or ``all`` with every carrier in ``exclude_carriers``). ``all`` and a
+    plain ``N`` (or ``Nm``/``Ns``/``Nc``) equal to the bus count still merge the
+    generators of their carriers per bus.
     """
     if transport_model or n_clusters != n_buses:
         return False
-    return cluster_wc == "all" or not aggregate_carriers
+    return not aggregate_carriers
 
 
 def cluster_regions(busmaps, input=None, output=None):

@@ -68,7 +68,8 @@ def test_unknown_suffix_rejected():
 @pytest.mark.parametrize(
     ("wc", "n_clusters", "aggregate", "transport", "noop"),
     [
-        ("all", 33, CONV, False, True),  # all keeps the network as it is
+        ("all", 33, ALL, False, False),  # same buses, but every carrier's generators are merged
+        ("all", 33, set(), False, True),  # all with every carrier excluded: nothing to merge
         ("33a", 33, set(), False, True),  # nothing to merge
         ("33", 33, CONV, False, False),  # same buses, but conventional generators are merged
         ("33s", 33, ALL, False, False),

@@ -65,7 +65,7 @@ carriers are aggregated:
 | `33s`  | "Small": aggregate *all* carriers to the clustered buses (one generator per carrier and bus). Cheapest to solve; averages renewable resource classes within a zone. |
 | `33a`  | Aggregate no carriers — all generators keep their `{simpl}`-level resolution. |
 | `33c`  | Aggregate all *except* conventional carriers; conventional plants keep `{simpl}`-level detail. |
-| `all`  | Skip spatial reduction entirely (one cluster per bus). |
+| `all`  | One cluster per bus (no spatial reduction); every carrier aggregated per bus, as `33s` with 33 the bus count. |
 
 Carriers listed in `clustering: cluster_network: exclude_carriers` are never aggregated.
 For non-aggregated carriers, land-use limits remain enforced at the `{simpl}`-level
