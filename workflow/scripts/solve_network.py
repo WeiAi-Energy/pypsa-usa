@@ -290,8 +290,13 @@ ITERATION_OPTIONS = (
 )
 
 
-def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs):
-    """Initiate the correct type of pypsa.optimize function."""
+def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=False, **kwargs):
+    """
+    Initiate the correct type of pypsa.optimize function.
+
+    ``warm_start`` starts the iterative transmission expansion from the impedances and SSSC
+    ratings its previous run left on the lines (the next horizon of a myopic solve).
+    """
     if rolling_horizon:
         kwargs["horizon"] = cf_solving.get("horizon", 365)
         kwargs["overlap"] = cf_solving.get("overlap", 0)
@@ -309,6 +314,8 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs):
         for key in ITERATION_OPTIONS:
             if key in cf_solving:
                 kwargs[key] = cf_solving[key]
+        if warm_start:
+            kwargs["warm_start"] = True
         status, condition = n.optimize.optimize_transmission_expansion_iteratively(
             **kwargs,
         )
@@ -323,6 +330,7 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs):
     if "infeasible" in condition:
         n.model.print_infeasibilities()
         raise RuntimeError("Solving status 'infeasible'")
+    return status, condition
 
 
 # Lower bounds the myopic loop raises to what earlier horizons built (see
@@ -420,9 +428,25 @@ def store_myopic_period_columns(n: pypsa.Network, period: int) -> None:
         c.static[f"{attr}_{period}_opt"] = c.static[f"{attr}_opt"].where(on, 0.0)
 
 
-def freeze_prior_periods(n: pypsa.Network, prior_period: int):
+def economically_retirable(n: pypsa.Network, c) -> pd.Series:
+    """
+    Assets of ``c`` that freeze_prior_periods leaves extendable once built, so that they can retire.
+
+    Only assets explicitly tagged "existing" in their name (split out by
+    split_retirement_gens in add_extra_components.py) AND not on a renewable carrier are
+    eligible for economic retirement, and only with `retirement: economic`. Renewables,
+    and every asset under technical retirement, attrite via lifetime, not economics.
+    Transmission links keep expanding like lines (carry_transmission_forward).
+    """
+    static = c.static
     renewable_carriers = set(n.config["electricity"].get("renewable_carriers", []))
     economic = n.config["electricity"].get("retirement", "technical") == "economic"
+    existing = static.index.str.contains("existing", case=False, na=False)
+    not_renewable = ~static["carrier"].isin(renewable_carriers)
+    return pd.Series(existing & not_renewable & economic & ~static.index.isin(_carried_links(n)), index=static.index)
+
+
+def freeze_prior_periods(n: pypsa.Network, prior_period: int):
     carried = _carried_links(n)
     for c in (n.components[name] for name in ["Generator", "Link", "StorageUnit", "Store"]):
         # empty components carry an int64 index under pypsa v1, which breaks .str
@@ -432,14 +456,7 @@ def freeze_prior_periods(n: pypsa.Network, prior_period: int):
 
         # transmission links keep expanding like lines (carry_transmission_forward)
         prior = (c.static.build_year <= prior_period) & ~c.static.index.isin(carried)
-        # Only assets explicitly tagged "existing" in their name (split out by
-        # split_retirement_gens in add_extra_components.py) AND not on a renewable
-        # carrier are eligible for economic retirement, and only with
-        # `retirement: economic`. Renewables, and every asset under technical
-        # retirement, attrite via lifetime, not economics.
-        existing = c.static.index.str.contains("existing", case=False, na=False)
-        not_renewable = ~c.static["carrier"].isin(renewable_carriers)
-        retirable = prior & existing & not_renewable & economic
+        retirable = prior & economically_retirable(n, c)
 
         # lock in the optimized capacity from the prior period as the starting point
         # for the next period — without this, p_nom still holds the pre-solve value
@@ -457,6 +474,140 @@ def freeze_prior_periods(n: pypsa.Network, prior_period: int):
         # at the locked-in capacity so no new capacity can be added through this asset
         c.static.loc[retirable, attr + "_extendable"] = True
         c.static.loc[retirable, attr + "_max"] = c.static.loc[retirable, attr]
+
+
+# n.meta key of the per-horizon record of a myopic solve (objectives, status, iteration log)
+MYOPIC_META_KEY = "myopic_horizons"
+
+
+def _pre_solve(static: pd.DataFrame, attr: str) -> pd.Series:
+    """Capacity before the optimisation: ``<attr>_initial`` where the myopic loop stashed it."""
+    col = f"{attr}_initial" if f"{attr}_initial" in static else attr
+    return static[col].astype(float)
+
+
+def objective_to_cost_table(n: pypsa.Network, period: int, lines_fixed: bool) -> float:
+    """
+    What summary.system_costs counts in ``period`` beyond the objective of its myopic horizon, discounted.
+
+    The cost table charges in every period an asset is active the capacity built above the
+    capacity before the optimisation, the fixed O&M of the existing plants
+    economically_retirable leaves extendable, and all line upgrades and SSSCs. A horizon's
+    model differs: it leaves out what earlier horizons built (frozen assets, lines and DC links
+    above their carried minimum, fixed SSSCs), and charges the branches and existing plants
+    it keeps extendable on all their capacity (``include_objective_constant: false``).
+    Reconductoring, DLR and extendable SSSCs are charged on all their capacity in both.
+
+    Called after the horizon's solve, before store_line_upgrades, carry_transmission_forward and
+    freeze_prior_periods. ``lines_fixed``: the final solve of the iterative expansion fixed
+    the lines and DC links and charged them above their minimum.
+    """
+    weight = float(n.investment_period_weightings.objective[period])
+    total = 0.0
+    for name in ("Generator", "StorageUnit", "Store", "Link"):
+        c = n.components[name]
+        static = c.static
+        if static.empty:
+            continue
+        attr = "e_nom" if name == "Store" else "p_nom"
+        active = c.get_active_assets(investment_period=period).reindex(static.index, fill_value=False)
+        cost = static.capital_cost.astype(float)
+        capacity = static[f"{attr}_opt"].astype(float)
+        ext = static[f"{attr}_extendable"].astype(bool)
+        existing = pd.Series(static.index.str.contains(" existing", regex=False), index=static.index)
+        table = (capacity - _pre_solve(static, attr)).clip(lower=0.0)
+        table += capacity.where(existing & economically_retirable(n, c), 0.0)
+        model = capacity.where(ext, 0.0)
+        if name == "Link" and lines_fixed:
+            dc = ext & (static.carrier == "DC")
+            model[dc] = capacity[dc] - static.loc[dc, "p_nom_min"].astype(float)
+        total += float(((table - model) * cost * active).sum())
+
+    lines = n.lines
+    if not lines.empty:
+        active = n.components["Line"].get_active_assets(investment_period=period).reindex(lines.index, fill_value=False)
+        cost = lines.capital_cost.astype(float)
+        capacity = lines.s_nom_opt.astype(float)
+        if "s_nom_upgrade_base" in lines:
+            base = lines.s_nom_upgrade_base.astype(float)
+        else:
+            base = _pre_solve(lines, "s_nom_min")
+        uprate = lines.get("s_nom_uprate_opt", pd.Series(0.0, index=lines.index)).astype(float).fillna(0.0)
+        table = (capacity - base - uprate).clip(lower=0.0)
+        ext = lines.s_nom_extendable.astype(bool)
+        if lines_fixed:
+            # pypsa-bill charges above s_nom_min, correct_iterated_objective takes off the
+            # uprate added since the last horizon
+            state = getattr(n, "line_upgrade_state", None) or {}
+            built = state.get("uprate", pd.Series(0.0, index=lines.index)).reindex(lines.index).fillna(0.0)
+            model = capacity - lines.s_nom_min.astype(float) - (uprate - built).clip(lower=0.0)
+        else:
+            # PyPSA charges s_nom, opts.line_upgrades takes off the uprate
+            model = capacity - uprate
+        model = model.where(ext, 0.0)
+        line_costs = (table - model) * cost
+        if "sssc_nom_opt" in lines and "capital_cost_sssc" in lines:
+            fixed = ~lines.get("sssc_nom_extendable", pd.Series(False, index=lines.index)).fillna(False).astype(bool)
+            sssc = lines.sssc_nom_opt.astype(float).fillna(0.0).where(fixed, 0.0)
+            line_costs += sssc * lines.capital_cost_sssc.astype(float).fillna(0.0)
+        total += float((line_costs * active).sum())
+    return weight * total
+
+
+def _plain(value):
+    """``value`` as JSON for n.meta (NaN as None)."""
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return None if not np.isfinite(value) else float(value)
+    return str(value)
+
+
+def record_myopic_horizon(n: pypsa.Network, status: str, condition: str, adjustment: float) -> dict:
+    """
+    The record of a solved myopic horizon, kept in ``n.meta`` (exported with the network).
+
+    ``objective`` is that of the horizon's model, ``cost_table_adjustment`` what
+    objective_to_cost_table adds to it, ``total`` their sum, the horizon's discounted cost as
+    the cost table counts it; ``iterations`` the iteration log of the transmission expansion.
+    """
+    objective = float(n.objective)
+    log = getattr(n, "iteration_log", None)
+    iterations = []
+    if isinstance(log, pd.DataFrame) and not log.empty:
+        iterations = [{"iteration": _plain(i), **{k: _plain(v) for k, v in row.items()}} for i, row in log.iterrows()]
+    return {
+        "status": str(status),
+        "condition": str(condition),
+        "objective": objective,
+        "objective_constant": float(n.objective_constant),
+        "cost_table_adjustment": float(adjustment),
+        "total": objective + float(adjustment),
+        "iterations": iterations,
+    }
+
+
+def finish_myopic_records(n: pypsa.Network, records: dict, logs: dict) -> None:
+    """
+    Store the per-horizon records and set the objective of the whole myopic solve.
+
+    ``n.objective`` becomes the sum of the horizons' totals, which the ``in_objective``
+    rows of summary.system_costs sum to as for a perfect-foresight solve; the adjustments
+    move to ``n.objective_constant``. ``n.iteration_log`` gets the logs of all horizons,
+    with the period as first index level.
+    """
+    if not records:
+        return
+    n.meta[MYOPIC_META_KEY] = {str(period): record for period, record in records.items()}
+    n._objective = sum(r["total"] for r in records.values())
+    n._objective_constant = sum(r["objective_constant"] - r["cost_table_adjustment"] for r in records.values())
+    logs = {p: log for p, log in logs.items() if isinstance(log, pd.DataFrame) and not log.empty}
+    if logs:
+        n.iteration_log = pd.concat(logs, names=["period"])
+    summary = pd.DataFrame(records).T[["status", "objective", "cost_table_adjustment", "total"]]
+    logger.info(f"Myopic horizons (discounted objectives):\n{summary.to_string()}")
 
 
 def solve_network(n, config, solving, opts="", **kwargs):
@@ -520,6 +671,7 @@ def solve_network(n, config, solving, opts="", **kwargs):
             store_line_upgrades(n)
         case "myopic":
             _stash_original_nominal(n)
+            records, logs = {}, {}
             for i, planning_horizon in enumerate(n.investment_periods):
                 sns_horizon = n.snapshots[n.snapshots.get_level_values(0) == planning_horizon]
                 kwargs["snapshots"] = sns_horizon
@@ -527,7 +679,25 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 if "TCT" in opts:
                     apply_forced_retirements(n, planning_horizon, config)
 
-                run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs)
+                # a later horizon's transmission expansion starts from the impedances and
+                # SSSC ratings of the last one, whose build its lines keep (s_nom_min)
+                if hasattr(n, "iteration_log"):
+                    del n.iteration_log
+                status, condition = run_optimize(
+                    n,
+                    rolling_horizon,
+                    skip_iterations,
+                    cf_solving,
+                    warm_start=i > 0,
+                    **kwargs,
+                )
+                adjustment = objective_to_cost_table(
+                    n,
+                    planning_horizon,
+                    lines_fixed=not (rolling_horizon or skip_iterations),
+                )
+                records[planning_horizon] = record_myopic_horizon(n, status, condition, adjustment)
+                logs[planning_horizon] = getattr(n, "iteration_log", None)
                 store_period_transmission_capacity(n, [planning_horizon])
                 # the next horizon starts from the reconductoring, DLR and new build so far
                 store_line_upgrades(n)
@@ -543,6 +713,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
             # across the myopic horizons. Without this, the inter-period freeze
             # leaves p_nom == p_nom_opt and the "new capacity" signal is zero.
             _restore_original_nominal(n)
+            # the objective of the whole run (the sum over the horizons) and their records
+            finish_myopic_records(n, records, logs)
         case _:
             raise ValueError(f"Invalid foresight option: '{foresight}'. Must be 'perfect' or 'myopic'.")
 

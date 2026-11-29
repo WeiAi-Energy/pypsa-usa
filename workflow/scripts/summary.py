@@ -435,9 +435,11 @@ def log_cost_totals(n: pypsa.Network, costs: pd.DataFrame) -> None:
     Log the discounted costs by cost type and sector, and their sum against the objective.
 
     The ``in_objective`` rows of a perfect-foresight solve with the iterative transmission
-    expansion sum to ``n.objective``. Under myopic foresight ``n.objective`` is that of the
-    last horizon only; with ``skip_iterations`` it also holds today's extendable lines and
-    links at ``capital_cost``, which the table does not count.
+    expansion sum to ``n.objective``; with ``skip_iterations`` it also holds today's
+    extendable lines and links at ``capital_cost``, which the table does not count. Under
+    myopic foresight ``n.objective`` is the sum over the horizons, each brought to the
+    table's accounting (solve_network.objective_to_cost_table), so that the rows sum to it
+    either way; the horizons' records are in ``n.meta["myopic_horizons"]``.
     """
     if costs.empty:
         return
