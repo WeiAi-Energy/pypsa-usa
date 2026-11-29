@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+- **Ramp limits are rescaled to the snapshot length for every generator**, not only with
+  unit commitment: they are given per hour, and PyPSA applies them per snapshot.
+
 - **Reconductoring and DLR investment** (`lines: reconductoring`, `lines: dlr`; needs
   pypsa-bill and the HIFLD line ratings). The new rule `build_line_upgrades` groups the
   base lines of each model line by voltage class. Per class and period the optimisation
