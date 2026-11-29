@@ -60,7 +60,8 @@ rule plot_validation_figures:
         val_statistics=RESULTS
         + "{interconnect}/figures/s{simpl}_cluster_{clusters}/l{ll}_{opts}_{sector}/statistics.csv",
     log:
-        "logs/plot_figures/validation_{interconnect}_{simpl}_{clusters}_l{ll}_{opts}_{sector}.log",
+        LOGS
+        + "plot_figures/validation_{interconnect}_{simpl}_{clusters}_l{ll}_{opts}_{sector}.log",
     threads: 1
     resources:
         walltime="00:30:00",

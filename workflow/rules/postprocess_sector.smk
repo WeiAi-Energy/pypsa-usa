@@ -52,7 +52,8 @@ rule plot_natural_gas:
             for fig in FIGURES_SECTOR_NATURAL_GAS
         },
     log:
-        "logs/plot_figures/gas/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}.log",
+        LOGS
+        + "plot_figures/gas/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}.log",
     script:
         "../scripts/plot_natural_gas.py"
 
@@ -73,7 +74,8 @@ rule plot_sector_emissions:
             fig=FIGURES_SECTOR_EMISSIONS,
         ),
     log:
-        "logs/plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_emissions.log",
+        LOGS
+        + "plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_emissions.log",
     threads: 1
     resources:
         mem_mb=5000,
@@ -98,7 +100,8 @@ rule plot_sector_production:
             fig=FIGURES_SECTOR_PRODUCTION,
         ),
     log:
-        "logs/plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_production.log",
+        LOGS
+        + "plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_production.log",
     threads: 1
     resources:
         mem_mb=5000,
@@ -123,7 +126,8 @@ rule plot_sector_capacity:
             fig=FIGURES_SECTOR_CAPACITY,
         ),
     log:
-        "logs/plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_capacity.log",
+        LOGS
+        + "plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_capacity.log",
     threads: 1
     resources:
         mem_mb=5000,
@@ -142,7 +146,8 @@ rule plot_sankey_energy:
         RESULTS
         + "{interconnect}/figures/s{simpl}_c{clusters}/l{ll}_{opts}_{sector}/system/sankey/energy.html",
     log:
-        "logs/plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_energy_sankey.log",
+        LOGS
+        + "plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_energy_sankey.log",
     threads: 1
     resources:
         mem_mb=5000,
@@ -161,7 +166,8 @@ rule plot_sankey_carbon:
         RESULTS
         + "{interconnect}/figures/s{simpl}_c{clusters}/l{ll}_{opts}_{sector}/system/sankey/carbon.html",
     log:
-        "logs/plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_carbon_sankey.log",
+        LOGS
+        + "plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_carbon_sankey.log",
     threads: 1
     resources:
         mem_mb=5000,
@@ -186,7 +192,8 @@ rule plot_sector_validation:
             fig=FIGURES_SECTOR_VALIDATE,
         ),
     log:
-        "logs/plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_validate.log",
+        LOGS
+        + "plot_figures/{interconnect}_s{simpl}_c{clusters}_l{ll}_{opts}_{sector}_validate.log",
     threads: 1
     resources:
         mem_mb=5000,

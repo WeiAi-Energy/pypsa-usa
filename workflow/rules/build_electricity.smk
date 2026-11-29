@@ -41,7 +41,7 @@ rule build_shapes:
         reeds_shapes=GEOSPATIAL + "{interconnect}/reeds_shapes.geojson",
         county_shapes=GEOSPATIAL + "{interconnect}/county_shapes.geojson",
     log:
-        "logs/build_shapes/{interconnect}.log",
+        LOGS + "build_shapes/{interconnect}.log",
     benchmark:
         BENCHMARKS + "{interconnect}/build_shapes"
     threads: 1
@@ -165,7 +165,7 @@ rule build_base_network:
         lines_gis=GEOSPATIAL + "{interconnect}/lines_gis.csv",
         network=NETWORKS + "{interconnect}/elec_base_network.nc",
     log:
-        "logs/create_network/{interconnect}.log",
+        LOGS + "create_network/{interconnect}.log",
     benchmark:
         BENCHMARKS + "{interconnect}/build_base_network"
     threads: 1
@@ -198,7 +198,7 @@ rule build_bus_regions:
         regions_onshore=GEOSPATIAL + "{interconnect}/regions_onshore.geojson",
         regions_offshore=GEOSPATIAL + "{interconnect}/regions_offshore.geojson",
     log:
-        "logs/build_bus_regions/{interconnect}.log",
+        LOGS + "build_bus_regions/{interconnect}.log",
     benchmark:
         BENCHMARKS + "{interconnect}/build_bus_regions"
     threads: 1
@@ -1202,7 +1202,7 @@ rule aggregate_to_substations:
         network=NETWORKS + "{interconnect}/elec_b.nc",
         busmap=BUSMAPS + "{interconnect}/busmap_b.csv",
     log:
-        "logs/aggregate_to_substations/{interconnect}.log",
+        LOGS + "aggregate_to_substations/{interconnect}.log",
     benchmark:
         BENCHMARKS + "{interconnect}/aggregate_to_substations"
     threads: 1
@@ -1254,7 +1254,7 @@ rule cluster_resources:
         regions_offshore=GEOSPATIAL + "{interconnect}/regions_offshore_s{simpl}.geojson",
         busmap=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
     log:
-        "logs/cluster_resources/{interconnect}/elec_s{simpl}.log",
+        LOGS + "cluster_resources/{interconnect}/elec_s{simpl}.log",
     benchmark:
         BENCHMARKS + "{interconnect}/cluster_resources_elec_s{simpl}"
     threads: 1
@@ -1332,7 +1332,7 @@ rule cluster_network:
         busmap=BUSMAPS + "{interconnect}/busmap_s{simpl}_{clusters}.csv",
         linemap=BUSMAPS + "{interconnect}/linemap_s{simpl}_{clusters}.csv",
     log:
-        "logs/cluster_network/{interconnect}/elec_s{simpl}_c{clusters}.log",
+        LOGS + "cluster_network/{interconnect}/elec_s{simpl}_c{clusters}.log",
     benchmark:
         "benchmarks/cluster_network/{interconnect}/elec_s{simpl}_c{clusters}"
     threads: 1
@@ -1403,7 +1403,7 @@ rule add_extra_components:
     output:
         NETWORKS + "{interconnect}/elec_s{simpl}_c{clusters}_ec.nc",
     log:
-        "logs/add_extra_components/{interconnect}/elec_s{simpl}_c{clusters}_ec.log",
+        LOGS + "add_extra_components/{interconnect}/elec_s{simpl}_c{clusters}_ec.log",
     benchmark:
         BENCHMARKS + "{interconnect}/add_extra_components_elec_s{simpl}_c{clusters}_ec"
     threads: 1
@@ -1598,7 +1598,8 @@ rule prepare_network:
     output:
         NETWORKS + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}.nc",
     log:
-        "logs/prepare_network/{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}.log",
+        LOGS
+        + "prepare_network/{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}.log",
     benchmark:
         BENCHMARKS
         +"{interconnect}/prepare_network_elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}"
