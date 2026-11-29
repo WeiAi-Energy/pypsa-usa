@@ -1431,18 +1431,18 @@ def line_rating_year():
 
 
 def line_rating_kind(wildcards):
-    """``dlr`` / ``slr`` table multiplied onto the branch ratings, or None.
+    """``slr``, the static rating table multiplied onto the branch ratings, or None.
 
     The tables exist for the HIFLD base network of the whole US in the weather
-    years LINE_RATING_YEARS; lines.dynamic_line_rating picks dynamic (true) or
-    static (false) ratings.
+    years LINE_RATING_YEARS. Dynamic ratings enter only as DLR investment
+    (lines.dlr, see line_upgrade_files).
     """
     if (
         wildcards.interconnect == "usa"
         and config["model_topology"]["transmission_network"] == "hifld"
         and line_rating_year() is not None
     ):
-        return "dlr" if config["lines"]["dynamic_line_rating"] else "slr"
+        return "slr"
     return None
 
 
@@ -1497,6 +1497,18 @@ def line_upgrades_enabled():
     )
 
 
+def dlr_investment_enabled():
+    """DLR investment (lines.dlr) is switched on."""
+    return bool(config["lines"].get("dlr", {}).get("enable", False))
+
+
+def line_upgrade_dlr_table(wildcards):
+    """The hourly dynamic ratings, needed for the DLR gap only when DLR investment is on."""
+    if not dlr_investment_enabled():
+        return []
+    return DATA + f"dlr_{wildcards.rating_year}.csv"
+
+
 def line_upgrade_files(wildcards):
     """Inputs of solve_network for reconductoring and DLR investment, or none.
 
@@ -1505,13 +1517,6 @@ def line_upgrade_files(wildcards):
     """
     if not line_upgrades_enabled() or line_rating_kind(wildcards) is None:
         return {}
-    if (
-        config["lines"].get("dlr", {}).get("enable", False)
-        and config["lines"]["dynamic_line_rating"]
-    ):
-        raise ValueError(
-            "lines.dlr invests in DLR on top of the static ratings: set lines.dynamic_line_rating: false."
-        )
     stem = (
         f"{wildcards.interconnect}/line_upgrades_{line_rating_year()}"
         f"_s{wildcards.simpl}_c{wildcards.clusters}"
@@ -1537,7 +1542,7 @@ rule build_line_upgrades:
         costs=config_provider("costs"),
     input:
         slr=DATA + "slr_{rating_year}.csv",
-        dlr=DATA + "dlr_{rating_year}.csv",
+        dlr=line_upgrade_dlr_table,
         base_network=SHARED_NETWORKS + "{interconnect}/elec_base_network.nc",
         busmap_b=BUSMAPS + "{interconnect}/busmap_b.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",

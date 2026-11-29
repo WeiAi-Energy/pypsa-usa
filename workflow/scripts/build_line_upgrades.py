@@ -21,7 +21,8 @@ the annual DLR cost per MW of new-build capacity (one new circuit of ``v_new``).
 
 The hourly table holds per class the relative static rating ``slr`` and the DLR gap
 ``gap = min(dlr, 1.3) - slr``, both the class's s_nom-weighted mean of its base lines (the
-1.3 cap applied per base line), on the weather year's 365-day calendar.
+1.3 cap applied per base line), on the weather year's 365-day calendar. Without DLR
+investment (``lines.dlr.enable: false``) the dynamic ratings are not read and the gap is zero.
 """
 
 # no `from __future__ import annotations`: snakemake inserts its preamble before
@@ -179,7 +180,7 @@ def build_line_upgrades(
     busmap_files: list[str],
     network: pypsa.Network,
     slr_file: str,
-    dlr_file: str,
+    dlr_file: str | None,
     costs: pd.DataFrame,
     reconductoring: dict,
     dlr: dict,
@@ -243,14 +244,18 @@ def build_line_upgrades(
     # hourly ratings per class
     classes = table.index
     tables = {}
+    # without DLR investment (dlr_file None) the gap is zero and the dynamic ratings unread
     for name, path, cap in [("slr", slr_file, None), ("dlr", dlr_file, DLR_CAP)]:
+        if path is None:
+            continue
         order = base_lines_in_file_order(base_network, path).index
         values, stamps = stream_weighted(path, class_weights(members, order, classes), cap)
         labels = hour_labels(stamps, path, year)
         tables[name] = pd.DataFrame(values, index=pd.Index(labels, name="timestep"))
     columns = [f"{line}|{v:g}" for line, v in classes]
     slr = tables["slr"].set_axis(columns, axis=1)
-    gap = (tables["dlr"] - tables["slr"].to_numpy()).set_axis(columns, axis=1)
+    dlr_table = tables.get("dlr", tables["slr"])
+    gap = (dlr_table - tables["slr"].to_numpy()).set_axis(columns, axis=1)
     hourly = pd.concat({"slr": slr, "gap": gap}, axis=1).round(4)
     hourly.columns = [f"{kind}|{col}" for kind, col in hourly.columns]
     logger.info(
@@ -290,7 +295,7 @@ if __name__ == "__main__":
         busmap_files=[snakemake.input.busmap_b, snakemake.input.busmap_s, snakemake.input.busmap_c],
         network=pypsa.Network(snakemake.input.network),
         slr_file=snakemake.input.slr,
-        dlr_file=snakemake.input.dlr,
+        dlr_file=snakemake.input.get("dlr") or None,
         costs=load_costs(snakemake.input.costs, params.costs),
         reconductoring=params.reconductoring,
         dlr=params.dlr,

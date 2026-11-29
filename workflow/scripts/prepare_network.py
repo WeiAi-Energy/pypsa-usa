@@ -615,8 +615,8 @@ if __name__ == "__main__":
     costs = load_costs(snakemake.input.tech_costs, params.costs)
     set_line_s_max_pu(n, transport_model, params.lines["N1_derate"])
 
-    # dlr (lines.dynamic_line_rating: true) or slr ratings, multiplied onto N1_derate;
-    # None where no rating table exists (see line_rating_kind in build_electricity.smk)
+    # static ratings (slr), multiplied onto N1_derate; DLR enters only as investment
+    # (lines.dlr). None where no rating table exists (see line_rating_kind in build_electricity.smk)
     if params.line_rating:
         apply_dynamic_line_rating(n, snakemake.input.line_rating)
 

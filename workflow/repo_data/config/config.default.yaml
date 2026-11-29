@@ -343,7 +343,7 @@ lines:
     capacity_multiplier: {69: 2.0, 138: 2.0, 230: 2.0, 345: 2.0, 500: 2.0, 765: 2.0}   # alpha_v: capacity after / before
     cost_ratio: {69: 0.25, 138: 0.25, 230: 0.25, 345: 0.25, 500: 0.25, 765: 0.25}      # cost / same line built new at its voltage
   dlr:
-    enable: true                           # needs dynamic_line_rating: false (DLR is invested in on top of slr)
+    enable: true                           # true = DLR may be invested in on top of the static ratings; false = static ratings (slr) only
     capex: 80000                           # USD per circuit-mile
     lifetime: 20                           # years, as sssc
     wacc_real: 0.036                       # as sssc
@@ -359,13 +359,12 @@ lines:
     wacc_real: 0.036                       # real discount rate, for the annuity (as transmission lines)
     fom_fraction: 0.015                    # fixed O&M per year as a share of capex (as transmission, ReEDS trans_fom_frac)
     max_pu: 0.3                            # SSSC rating <= max_pu x line capacity s_nom (per period)
-  # Hourly line ratings, for interconnect usa with transmission_network: hifld and
-  # renewable_weather_years: [2012] (other setups keep the static N1_derate only).
-  # The ratings of data/dlr_2012.csv (true) or data/slr_2012.csv (false), downloaded
-  # from Zenodo and aggregated onto the model branches, multiply the static rating
-  # independently of the derate: s_max_pu = N1_derate x rating (AC Links: p_max_pu x rating).
-  # Dynamic ratings are capped at 1.3 per base line, before the aggregation (fixed in build_dynamic_line_rating).
-  dynamic_line_rating: false             # true = dynamic ratings (dlr) everywhere, false = static ratings (slr)
+  # Hourly static line ratings, for interconnect usa with transmission_network: hifld and
+  # renewable_weather_years: [2012] (other setups keep the static N1_derate only): the
+  # ratings of data/slr_2012.csv, downloaded from Zenodo and aggregated onto the model
+  # branches, multiply the static rating independently of the derate:
+  # s_max_pu = N1_derate x rating (AC Links: p_max_pu x rating). Dynamic ratings enter
+  # only as DLR investment (lines.dlr), capped at 1.3 per base line.
 
   # pyPSA line-type catalog, mapped onto AC corridors by v_nom. Every line in
   # the base network is assigned the LineType matching its voltage; values

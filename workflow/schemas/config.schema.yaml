@@ -410,7 +410,6 @@ properties:
           fom_fraction: {type: number, minimum: 0}
           max_pu: {type: number, exclusiveMinimum: 0}
       types: {type: object}
-      dynamic_line_rating: {type: boolean}
 
   links:
     type: object

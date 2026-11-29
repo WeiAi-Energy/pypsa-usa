@@ -56,7 +56,10 @@
   adds capacity without changing the impedance, at `cost_ratio` times the cost of
   building each base line new, and does not count against `lv`/`lc`. New build changes
   the impedance as parallel circuits of the 500 kV line type (with `voltage_factor`: the
-  line's highest class). `lines: piecewise_expansion_costs` is removed.
+  line's highest class). `lines: piecewise_expansion_costs` is removed. `lines:
+  dynamic_line_rating` is removed: lines run at the static ratings, and `lines: dlr:
+  enable` switches DLR investment on top of them. With DLR off the dynamic ratings are
+  not read.
 
 - **Temperature-dependent thermal derate replaces the EIA-860 seasonal derate**
   ([#850](https://github.com/PyPSA/pypsa-usa/issues/850)). Thermal units get
