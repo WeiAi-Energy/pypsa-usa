@@ -69,9 +69,10 @@ COST_LIMIT_TYPES = ["transmission_expansion_cost_limit", "transmission_expansion
 UPRATE = "s_nom_uprate"
 # investment periods of the upgrade variables ("period" is a level of the snapshots)
 DIM = "upgrade_period"
-# relative DLR gains below this are set to zero: physically negligible, and in the flow
-# limits they would give coefficients down to ~1e-5
-GAP_TOLERANCE = 1e-3
+# relative rating gains (DLR over the static rating, a reconductored class over the
+# line's s_max_pu) below this are set to zero: under 1 % of the rating, and in the flow
+# limits they would give coefficients down to N1_derate * GAP_TOLERANCE
+GAP_TOLERANCE = 1e-2
 NEW_BUILD_TOLERANCE = CARRY_TOLERANCE
 
 
