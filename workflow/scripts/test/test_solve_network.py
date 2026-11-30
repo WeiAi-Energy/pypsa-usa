@@ -79,3 +79,27 @@ def test_e2e_solve_network_myopic(e2e_network, tmp_path):
         assert (tmp_path / f"result_period_{period}.nc").exists(), f"Missing period file for {period}"
 
     assert "GlobalConstraint-all_ERM" in result.model.constraints
+
+
+@pytest.mark.skipif(
+    __import__("importlib").util.find_spec("gurobipy") is None,
+    reason="the IIS needs Gurobi",
+)
+def test_infeasible_solve_logs_an_iis(tmp_path, monkeypatch, caplog):
+    """An infeasible model gets its IIS logged and written before the error is raised."""
+    import linopy
+
+    if "gurobi" not in linopy.available_solvers:
+        pytest.skip("gurobi not available")
+    monkeypatch.chdir(tmp_path)
+    n = pypsa.Network()
+    n.set_snapshots(range(2))
+    n.add("Bus", "b")
+    n.add("Generator", "g", bus="b", p_nom=50.0, marginal_cost=1.0)
+    n.add("Load", "d", bus="b", p_set=100.0)
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="infeasible"):
+        sn_module.run_optimize(n, False, True, {}, solver_name="gurobi", solver_options={"OutputFlag": 0})
+    text = caplog.text
+    assert "IIS:" in text
+    assert "Generator-p" in text  # the generator's dispatch bound is part of the conflict
+    assert list(tmp_path.glob("*.ilp"))

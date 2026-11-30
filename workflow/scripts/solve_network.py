@@ -316,9 +316,15 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=Fal
                 kwargs[key] = cf_solving[key]
         if warm_start:
             kwargs["warm_start"] = True
-        status, condition = n.optimize.optimize_transmission_expansion_iteratively(
-            **kwargs,
-        )
+        try:
+            status, condition = n.optimize.optimize_transmission_expansion_iteratively(
+                **kwargs,
+            )
+        except RuntimeError:
+            # an infeasible iteration raises before the infeasible model reaches the
+            # branch below
+            diagnose_infeasibility(n)
+            raise
         # the final solve's lines were charged at capital_cost, their uprate included;
         # charge the uprate at its reconductoring cost
         correct_iterated_objective(n, kwargs.get("snapshots"))
@@ -328,9 +334,61 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=Fal
             f"Solving status '{status}' with termination condition '{condition}'",
         )
     if "infeasible" in condition:
-        n.model.print_infeasibilities()
+        diagnose_infeasibility(n)
         raise RuntimeError("Solving status 'infeasible'")
     return status, condition
+
+
+# seconds Gurobi may spend on the irreducible infeasible subsystem of an infeasible model
+IIS_TIME_LIMIT = 1800
+
+
+def diagnose_infeasibility(n: pypsa.Network, ilp_path: str | None = None) -> None:
+    """
+    Log an irreducible infeasible subsystem (IIS) of the infeasible model on ``n``.
+
+    Gurobi only, within IIS_TIME_LIMIT. Logs the constraints and the variable bounds of the
+    IIS by their linopy names and writes the whole IIS to ``ilp_path`` (Gurobi's .ilp
+    format; by default next to the solver log). Never raises: the caller raises the
+    original error after it.
+    """
+    model = getattr(n, "model", None)
+    solver_model = getattr(model, "solver_model", None)
+    try:
+        import gurobipy
+    except ImportError:
+        return
+    if not isinstance(solver_model, gurobipy.Model):
+        logger.error("Infeasible model; no Gurobi model to compute an IIS on.")
+        return
+    try:
+        solver_model.Params.TimeLimit = IIS_TIME_LIMIT
+        logger.error(f"Infeasible model: computing an IIS (at most {IIS_TIME_LIMIT} s).")
+        solver_model.computeIIS()
+        if ilp_path is None:
+            log = solver_model.Params.LogFile
+            ilp_path = (log.rsplit(".", 1)[0] if log else "infeasible") + "_iis.ilp"
+        solver_model.write(ilp_path)
+        constraints = [c for c in solver_model.getConstrs() if c.IISConstr]
+        bounds = [v for v in solver_model.getVars() if v.IISLB or v.IISUB]
+        logger.error(
+            f"IIS: {len(constraints)} constraints and {len(bounds)} variable bounds, written to {ilp_path}",
+        )
+
+        def label(name):
+            """Linopy names Gurobi's variables x<label> and constraints c<label>."""
+            return int(name[1:]) if name[1:].isdigit() else None
+
+        found = [x for x in (label(c.ConstrName) for c in constraints[:300]) if x is not None]
+        if found:
+            logger.error("IIS constraints:\n" + model.constraints.format_labels(found))
+        for var in bounds[:300]:
+            x = label(var.VarName)
+            where = var.VarName if x is None else model.variables.format_labels([x]).strip()
+            kind = " and ".join(k for k, on in (("lower", var.IISLB), ("upper", var.IISUB)) if on)
+            logger.error(f"IIS {kind} bound: {where}  [lb {var.LB:g}, ub {var.UB:g}]")
+    except Exception as err:  # diagnostics must not hide the infeasibility
+        logger.error(f"Could not compute an IIS: {err!r}")
 
 
 # Lower bounds the myopic loop raises to what earlier horizons built (see
