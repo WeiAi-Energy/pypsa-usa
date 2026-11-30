@@ -38,19 +38,15 @@ REEDS_VRE_CARRIERS = ("onwind", "solar", "offwind", "offwind_floating")
 #: same scenarios ``renewable_land_access`` selects.
 REEDS_LAND_ACCESS = ("reference", "limited", "open")
 
-#: ArcGIS feature layer of the HIFLD "Electric Power Transmission Lines" layer that
-#: ``rule retrieve_hifld_transmission_lines`` downloads: Esri's public archive of the
-#: last HIFLD Open version (data updated 2024-09-30, 94,619 records). HIFLD Open
-#: itself was shut down on 2025-08-26.
-HIFLD_TRANSMISSION_LINES_URL = (
-    "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/"
-    "US_Electric_Power_Transmission_Lines/FeatureServer/0"
-)
-
-#: Zenodo record of the hourly relative line ratings of the HIFLD base network
-#: (``dlr_{year}.csv`` dynamic, ``slr_{year}.csv`` static; one column per base line),
-#: and the weather years it holds.
-LINE_RATING_RECORD = "24644528"
+#: Zenodo record (10.5281/zenodo.24671100) of the HIFLD inputs, which belong together:
+#: ``transmission_lines.geojson``, the HIFLD "Electric Power Transmission Lines" layer
+#: as downloaded on 2026-11-20 from Esri's public archive of the last HIFLD Open version
+#: (ArcGIS layer US_Electric_Power_Transmission_Lines/FeatureServer/0; data updated
+#: 2024-09-30, 94,619 records; HIFLD Open was shut down on 2025-08-26), and the hourly
+#: relative line ratings of the base network built from it (``dlr_{year}.csv`` dynamic,
+#: ``slr_{year}.csv`` static; one column per base line).
+HIFLD_RECORD = "24671100"
+#: Weather years of the line ratings in HIFLD_RECORD.
 LINE_RATING_YEARS = (2012,)
 
 #: Zenodo record of each ReEDS VRE resource (one file per land-access scenario).

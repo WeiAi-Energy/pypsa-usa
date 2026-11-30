@@ -42,9 +42,10 @@ clustering work as for `tamu`; the grid is built nationally by `build_hifld_grid
 interconnection. From the 2024-09-30 data it has 52,477 substations, 59,948 buses, 70,888 AC lines
 (873,000 route-km) and 7,471 transformers.
 
-- **Data**: `retrieve_hifld_transmission_lines` downloads the layer from Esri's public archive of the
-  last HIFLD Open version (data updated 2024-09-30, 94,619 records; HIFLD Open was shut down on
-  2025-08-26). Records without a voltage or voltage class, and lines under construction or inactive,
+- **Data**: `retrieve_hifld_transmission_lines` downloads a fixed snapshot of the layer from Zenodo
+  ([10.5281/zenodo.24671100](https://doi.org/10.5281/zenodo.24671100)), taken on 2026-11-20 from Esri's
+  public archive of the last HIFLD Open version (data updated 2024-09-30, 94,619 records; HIFLD Open was
+  shut down on 2025-08-26). The same record holds the line ratings built for this network. Records without a voltage or voltage class, and lines under construction or inactive,
   are dropped; a missing voltage takes the representative voltage of its voltage class.
 - **Substations**: line endpoints within 200 m form one substation, with one bus per voltage class
   (69, 138, 230, 345, 500 and 765 kV) and a transformer between adjacent classes.

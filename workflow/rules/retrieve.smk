@@ -428,31 +428,31 @@ rule retrieve_reeds_vre_file:
         "../scripts/retrieve_http_file.py"
 
 
-# HIFLD transmission lines for model_topology: transmission_network: hifld, from
-# Esri's public archive of the last HIFLD Open version (see constants.py).
-from constants import HIFLD_TRANSMISSION_LINES_URL
+# HIFLD transmission lines for model_topology: transmission_network: hifld: a fixed
+# snapshot on Zenodo, the one the line ratings below were built from (see constants.py).
+from constants import HIFLD_RECORD
 
 
 rule retrieve_hifld_transmission_lines:
     params:
-        url=HIFLD_TRANSMISSION_LINES_URL,
+        url=f"https://zenodo.org/records/{HIFLD_RECORD}/files/transmission_lines.geojson?download=1",
     output:
         DATA + "hifld/transmission_lines.geojson",
     log:
         LOGS + "retrieve/hifld_transmission_lines.log",
     resources:
         walltime="01:00:00",
-        mem_mb=4000,
+        mem_mb=2000,
     retries: 2
     script:
-        "../scripts/retrieve_hifld_transmission_lines.py"
+        "../scripts/retrieve_http_file.py"
 
 
 # Hourly relative ratings of the HIFLD base network lines (dlr = dynamic, slr =
 # static), one column per line of elec_base_network.nc; ~3.6 GB each. Fetched for
 # interconnect usa, transmission_network hifld and a weather year in
 # LINE_RATING_YEARS (see line_rating_kind in build_electricity.smk).
-from constants import LINE_RATING_RECORD, LINE_RATING_YEARS
+from constants import HIFLD_RECORD, LINE_RATING_YEARS
 
 
 rule retrieve_line_rating:
@@ -461,7 +461,7 @@ rule retrieve_line_rating:
         rating_year="|".join(str(y) for y in LINE_RATING_YEARS),
     params:
         url=lambda w: (
-            f"https://zenodo.org/records/{LINE_RATING_RECORD}/files/"
+            f"https://zenodo.org/records/{HIFLD_RECORD}/files/"
             f"{w.line_rating}_{w.rating_year}.csv?download=1"
         ),
     output:
