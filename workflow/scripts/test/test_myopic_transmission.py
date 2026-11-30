@@ -170,3 +170,24 @@ def test_tracked_iterations_keep_every_horizon():
     assert "s_nom_opt_1" not in n.lines and "mu_1" not in n.global_constraints
     # the 2030 iterations are 2030's, not overwritten by 2040's larger build
     assert n.lines.s_nom_opt_iter1_h2030.sum() < n.lines.s_nom_opt_iter1_h2040.sum()
+
+
+def test_carried_sssc_floor_fits_the_line_floor():
+    """A line grown less than CARRY_TOLERANCE keeps its floor; its SSSC floor is capped to fit it."""
+    n = triangle(100, 100)
+    n.lines["s_nom_extendable"] = True
+    n.lines["s_nom_min"] = [1083.23, 200.0, 200.0]
+    attach_sssc(n, SSSC)
+    n.lines["sssc_nom_max_pu"] = 0.3
+    n.config = {"electricity": {}}
+    # line ac as in the 3072s run: grew 0.0016 MW, SSSC built at its share of the grown line
+    n.lines["s_nom_opt"] = n.lines.s_nom_min.add([0.00155, 0.0, 50.0])
+    n.lines["sssc_nom_opt"] = 0.3 * n.lines.s_nom_opt - [0.00035, 0.0, 0.0]
+    sn_module.carry_transmission_forward(n)
+    lines = n.lines
+    assert lines.at["ac", "s_nom_min"] == pytest.approx(1083.23, abs=1e-12)
+    assert (lines.sssc_nom_min <= 0.3 * lines.s_nom_min + 1e-12).all()
+    assert lines.at["ac", "sssc_nom_min"] == pytest.approx(0.3 * 1083.23, abs=1e-9)
+    # a real build is carried in full
+    assert lines.at["bc", "s_nom_min"] == pytest.approx(250.0)
+    assert lines.at["bc", "sssc_nom_min"] == pytest.approx(75.0)

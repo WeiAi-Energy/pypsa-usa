@@ -459,7 +459,15 @@ def carry_transmission_forward(n: pypsa.Network) -> None:
     if "sssc_nom_extendable" in lines and "sssc_nom_opt" in lines:
         sssc = lines.sssc_nom_extendable.fillna(False).astype(bool)
         built = lines.loc[sssc, "sssc_nom_opt"].astype(float).fillna(0.0)
-        lines.loc[sssc, "sssc_nom_min"] = _raised_floor(lines.loc[sssc, "sssc_nom_min"], built)
+        floor = _raised_floor(lines.loc[sssc, "sssc_nom_min"], built)
+        # at most the SSSC's share of the line's own floor: a line that grew less than
+        # CARRY_TOLERANCE keeps its floor while its SSSC, built at that share, is carried;
+        # the next final solve fixes the line at its floor and could not hold the SSSC
+        if "sssc_nom_max_pu" in lines:
+            line_floor = lines.loc[sssc, "s_nom_min"].where(ext[sssc], lines.loc[sssc, "s_nom"]).astype(float)
+            cap = lines.loc[sssc, "sssc_nom_max_pu"].astype(float) * line_floor
+            floor = floor.where(~(floor > cap), cap)
+        lines.loc[sssc, "sssc_nom_min"] = floor
     links = _carried_links(n)
     links = links[n.links.loc[links, "p_nom_extendable"].astype(bool).to_numpy()]
     n.links.loc[links, "p_nom_min"] = _raised_floor(n.links.loc[links, "p_nom_min"], n.links.loc[links, "p_nom_opt"])
