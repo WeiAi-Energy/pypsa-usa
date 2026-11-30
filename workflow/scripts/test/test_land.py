@@ -275,3 +275,19 @@ def test_exactly_exhausted_land_is_reported(myopic_land_network, caplog):
 
     assert _rhs(n).loc[("onwind", "region_a")] == pytest.approx(0.0)
     assert "onwind/region_a" in caplog.text
+
+
+@pytest.mark.parametrize(("built", "headroom"), [(300 - 6.9e-6, 0.0), (300 - 0.02, 0.02)])
+def test_barrier_leftover_of_built_up_land_is_no_headroom(myopic_land_network, caplog, built, headroom):
+    """A prior horizon that built up to the potential leaves ~1e-6 MW: no headroom, not a tiny right-hand side."""
+    from opts.land import add_land_use_constraints
+
+    n = myopic_land_network
+    n.generators.loc["wind1 2030", "p_nom"] = built
+
+    n.optimize.create_model(multi_investment_periods=True)
+    with caplog.at_level("WARNING"):
+        add_land_use_constraints(n)
+
+    assert _rhs(n).loc[("onwind", "region_a")] == pytest.approx(headroom, abs=1e-9)
+    assert ("onwind/region_a" in caplog.text) == (headroom == 0.0)

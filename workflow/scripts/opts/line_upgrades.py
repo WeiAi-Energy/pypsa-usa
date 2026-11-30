@@ -54,6 +54,7 @@ import numpy as np
 import pandas as pd
 import pypsa
 import xarray as xr
+from constants import CARRY_TOLERANCE
 from pypsa.optimization.staged import period_capacity_column, period_capacity_variable
 
 logger = logging.getLogger(__name__)
@@ -71,16 +72,6 @@ DIM = "upgrade_period"
 # relative DLR gains below this are set to zero: physically negligible, and in the flow
 # limits they would give coefficients down to ~1e-5
 GAP_TOLERANCE = 1e-3
-# MW of what a myopic horizon carries to the next (upgrade shares, new build, capacities):
-# smaller values are not carried, and the floors they set are this much lower (upgrade
-# share floors that end up below it are dropped, so shares under twice it are not carried).
-# It absorbs what a barrier solve without crossover leaves on variables it does not use
-# (~1e-6 MW) and the snapping of the final solve of the iterative expansion
-# (capacity_tolerance, 1e-3 MW, on the line capacity and the held uprate), which would
-# otherwise make a held uprate or new build fall below its floor, an infeasible final
-# solve. The shares are in MW of their class; reconductoring adds (alpha - 1) MW per MW of
-# share, so this holds for capacity multipliers alpha of 1.2 and more.
-CARRY_TOLERANCE = 1e-2
 NEW_BUILD_TOLERANCE = CARRY_TOLERANCE
 
 

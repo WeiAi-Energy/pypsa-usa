@@ -17,6 +17,18 @@ GPS_CRS = "EPSG:4326"
 # number of hours in a non-leap year
 HOURS_PER_YEAR = 8760
 
+# MW of what a myopic horizon carries to the next (upgrade shares, new build, capacities):
+# smaller values are not carried, and the floors they set are this much lower (upgrade
+# share floors that end up below it are dropped, so shares under twice it are not carried).
+# It absorbs what a barrier solve without crossover leaves on variables it does not use
+# (~1e-6 MW) and the snapping of the final solve of the iterative expansion
+# (capacity_tolerance, 1e-3 MW, on the line capacity and the held uprate), which would
+# otherwise make a held uprate or new build fall below its floor, an infeasible final
+# solve. The shares are in MW of their class; reconductoring adds (alpha - 1) MW per MW of
+# share, so this holds for capacity multipliers alpha of 1.2 and more. Land potential left
+# below it after the fixed capacity is taken as used up (opts.land).
+CARRY_TOLERANCE = 1e-2
+
 ###########################################
 # Renewable resource datasets (renewable.dataset)
 ###########################################

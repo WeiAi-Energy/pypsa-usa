@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pypsa
 import xarray as xr
+from constants import CARRY_TOLERANCE
 from opts._helpers import get_model_horizon
 
 logger = logging.getLogger(__name__)
@@ -125,8 +126,11 @@ def add_land_use_constraints(n):
     if not occupied.empty:
         maximum = maximum.sub(occupied.reindex(maximum.index).fillna(0.0))
         # update_p_nom_max clamps p_nom_max up to existing capacity before the solve, so
-        # oversubscription shows up as exactly zero headroom, not a negative number
-        exhausted = maximum <= 0
+        # oversubscription shows up as exactly zero headroom, not a negative number. Less
+        # than CARRY_TOLERANCE left is what a barrier solve leaves of a group an earlier
+        # horizon built up to its potential (~1e-6 MW): used up as well, not a right-hand
+        # side of that size
+        exhausted = maximum < CARRY_TOLERANCE
         if exhausted.any():
             logger.warning(
                 "Existing capacity uses the whole developable potential in %d (carrier, land_region) "
@@ -135,7 +139,7 @@ def add_land_use_constraints(n):
                 ", ".join(f"{c}/{z}" for c, z in exhausted[exhausted].index[:10])
                 + (" ..." if exhausted.sum() > 10 else ""),
             )
-            maximum = maximum.clip(lower=0.0)
+            maximum = maximum.where(~exhausted, 0.0)
 
     rhs = xr.DataArray(maximum).rename(dim_0="group")
     index = rhs.indexes["group"].intersection(lhs.indexes["group"])
