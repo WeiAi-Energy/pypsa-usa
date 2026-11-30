@@ -165,6 +165,31 @@ def test_unbundled_credits_meet_the_requirement():
     assert float(con.rhs) == pytest.approx(190)
 
 
+def test_one_period_of_several_as_in_a_myopic_horizon():
+    """The requirements are built only for the periods of the model, not every network period."""
+    n = pypsa.Network()
+    n.snapshots = get_multiindex_snapshots(
+        sns_config={"start": "2030-01-01 00:00", "end": "2030-01-01 03:00", "inclusive": "both"},
+        invest_periods=[2030, 2040],
+    )
+    n.set_investment_periods(periods=[2030, 2040])
+    reference = _two_state_network()
+    for c in ("Bus", "Carrier", "Line", "Load", "Generator"):
+        static = reference.components[c].static
+        n.add(c, static.index, **static.drop(columns=static.columns.difference(n.components[c].static.columns)))
+    n.buses["reeds_state"] = reference.buses.reeds_state
+    sns = n.snapshots[n.snapshots.get_level_values(0) == 2030]
+    inputs = _inputs({"AA": 0.5}, rectable={"AA": {"BB": 1}})
+    n.optimize(
+        sns,
+        solver_name="highs",
+        multi_investment_periods=True,
+        extra_functionality=lambda n, _: add_state_rec_constraints(n, inputs),
+    )
+    assert "GlobalConstraint-AA_2030_rps_limit" in n.model.constraints
+    assert n.generators_t.p.loc[2030, "wind"].sum() == pytest.approx(0.5 * 400)
+
+
 def test_out_of_state_limit_caps_imports():
     """With oosfrac 0.25 only a quarter of the requirement may come from BB; the rest is home solar."""
     n = _two_state_network()

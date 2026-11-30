@@ -55,6 +55,7 @@ import numpy as np
 import pandas as pd
 import pypsa
 import xarray as xr
+from opts._helpers import get_model_horizon
 
 logger = logging.getLogger(__name__)
 
@@ -331,7 +332,8 @@ def add_state_rec_constraints(n: pypsa.Network, inputs: RecInputs, distribution_
         cross = df.index[ac & s0.notna() & s1.notna() & (s0 != s1)]
         branches.append((var_name, pd.DataFrame({"s0": s0[cross], "s1": s1[cross]})))
 
-    for period in n.snapshots.get_level_values(0).unique():
+    # the periods of the model (one per horizon under myopic foresight), not of the network
+    for period in get_model_horizon(m):
         period = int(period)
         weights = n.snapshot_weightings.generators.loc[period]
         busbar = load_p.loc[period].mul(weights, axis=0).sum().groupby(load_state).sum()
