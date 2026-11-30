@@ -301,13 +301,14 @@ def test_next_myopic_horizon_keeps_the_new_build():
     assert f"{PREFIX}-new_build-previous_horizon" in n.model.constraints
 
 
-@pytest.mark.parametrize("left", [5e-4, 5e-3])
+@pytest.mark.parametrize("left", [5e-4, 5e-3, 1.05e-2, 1.95e-2])
 def test_leftover_share_of_the_last_horizon_is_not_carried(left):
     """
     A share the last horizon's barrier left on a class it did not reconductor is not a floor.
 
-    Below CARRY_TOLERANCE it would only force an uprate of that size (and right-hand sides of
-    that size into the model); unattractive reconductoring is not built at all.
+    Below CARRY_TOLERANCE it would only force an uprate of that size; below twice that, its
+    floor (CARRY_TOLERANCE lower) would put right-hand sides down to ~1e-6 into the model.
+    Unattractive reconductoring is not built at all.
     """
     n = triangle(loads={2030: 120.0})
     volume_limit(n)
@@ -331,6 +332,23 @@ def test_carried_share_leaves_room_for_the_final_solve():
     n.optimize(multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER)
     rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
     assert rho == pytest.approx(5.0 - CARRY_TOLERANCE, abs=1e-6)
+
+
+def test_final_solve_caps_the_carried_dlr_on_new_build():
+    """The e floor of a fixed line is at most its new build S - s0 - R; extendable lines keep it."""
+    from opts.line_upgrades import BASE_COLUMN, _cap_at_fixed_new_build
+
+    n = triangle()
+    n.lines[BASE_COLUMN] = 100.0
+    n.lines["s_nom_uprate_opt"] = 0.0
+    n.lines.loc[["ab", "bc"], "s_nom_extendable"] = [False, True]
+    n.lines.loc[["ab", "bc"], "s_nom"] = 150.0
+    n.lines.loc["ab", "s_nom_uprate_opt"] = 0.0105
+    floor = xr.DataArray([49.99, 49.99], coords={"name": ["ab", "bc"]}, dims="name")
+    capped = _cap_at_fixed_new_build(n, floor)
+    assert float(capped.sel(name="ab")) == pytest.approx(50.0 - 0.0105)
+    assert float(capped.sel(name="bc")) == pytest.approx(49.99)
+    assert float(floor.sel(name="ab")) == pytest.approx(49.99)  # not modified in place
 
 
 def test_objective_correction_of_a_later_horizon_skips_earlier_uprate():

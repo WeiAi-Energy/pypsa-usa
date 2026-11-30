@@ -72,13 +72,14 @@ DIM = "upgrade_period"
 # limits they would give coefficients down to ~1e-5
 GAP_TOLERANCE = 1e-3
 # MW of what a myopic horizon carries to the next (upgrade shares, new build, capacities):
-# smaller values are not carried, and the floors they set are this much lower. It absorbs
-# what a barrier solve without crossover leaves on variables it does not use (~1e-6 MW)
-# and the snapping of the final solve of the iterative expansion (capacity_tolerance,
-# 1e-3 MW, on the line capacity and the held uprate), which would otherwise make a held
-# uprate or new build fall below its floor, an infeasible final solve. The shares are in MW
-# of their class; reconductoring adds (alpha - 1) MW per MW of share, so this holds for
-# capacity multipliers alpha of 1.2 and more.
+# smaller values are not carried, and the floors they set are this much lower (upgrade
+# share floors that end up below it are dropped, so shares under twice it are not carried).
+# It absorbs what a barrier solve without crossover leaves on variables it does not use
+# (~1e-6 MW) and the snapping of the final solve of the iterative expansion
+# (capacity_tolerance, 1e-3 MW, on the line capacity and the held uprate), which would
+# otherwise make a held uprate or new build fall below its floor, an infeasible final
+# solve. The shares are in MW of their class; reconductoring adds (alpha - 1) MW per MW of
+# share, so this holds for capacity multipliers alpha of 1.2 and more.
 CARRY_TOLERANCE = 1e-2
 NEW_BUILD_TOLERANCE = CARRY_TOLERANCE
 
@@ -490,18 +491,46 @@ def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index)
         current = expr.sel({DIM: first})
         coords = {d: current.indexes[d] for d in current.dims if d != "_term"}
         bound = previous.reindex(**{d: coords[d] for d in previous.dims if d in coords}, fill_value=0.0)
-        # shares the last horizon left below CARRY_TOLERANCE are not carried, the others
-        # with that much room (see CARRY_TOLERANCE)
-        carried = bound > CARRY_TOLERANCE
+        # carried shares keep CARRY_TOLERANCE of room (see CARRY_TOLERANCE), and a floor
+        # left below CARRY_TOLERANCE is dropped: a share just above it would otherwise put
+        # right-hand sides down to ~1e-6 into the model for a floor of no consequence
+        floor = bound - CARRY_TOLERANCE
+        if key == "e":
+            floor = _cap_at_fixed_new_build(n, floor)
+        carried = floor >= CARRY_TOLERANCE
         if not bool(carried.any()):
             continue
         m.add_constraints(
             current,
             ">=",
-            bound - CARRY_TOLERANCE,
+            floor,
             name=f"{PREFIX}-{key}-previous_horizon",
             mask=carried,
         )
+
+
+def _cap_at_fixed_new_build(n: pypsa.Network, floor: xr.DataArray) -> xr.DataArray:
+    """
+    The carried floor of DLR on new build ``e``, at most the new build of a fixed line.
+
+    The final solve of the iterative expansion fixes ``S`` snapped down to ``s_nom_min``
+    (by less than capacity_tolerance) and holds the uprate ``R`` at the last iterate, so its
+    new build ``S - s0 - R`` can end up below the floor ``e`` had in the iterations, where
+    ``e <= S - s0 - R`` held with ``S - R`` at its own floor (``_add_previous_new_build``).
+    Extendable lines (the iterations) keep their floors.
+    """
+    lines = n.lines
+    names = pd.Index(floor.indexes["name"])
+    fixed = names[~lines["s_nom_extendable"].reindex(names).fillna(True).astype(bool).to_numpy()]
+    if fixed.empty:
+        return floor
+    held = pd.Series(0.0, index=fixed)
+    if f"{UPRATE}_opt" in lines:
+        held = lines[f"{UPRATE}_opt"].reindex(fixed).astype(float).fillna(0.0)
+    room = (lines["s_nom"].reindex(fixed) - lines[BASE_COLUMN].reindex(fixed) - held).clip(lower=0.0)
+    floor = floor.copy()
+    floor.loc[{"name": fixed}] = np.minimum(floor.sel(name=fixed), _da(room))
+    return floor
 
 
 def _gain(n, data, variables, names, periods, period_index, snapshots):
