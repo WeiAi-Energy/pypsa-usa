@@ -66,3 +66,27 @@ def test_each_period_uses_its_own_copy():
     for copy in np.unique(copy_of):
         row = equality.vars.to_numpy()[np.flatnonzero(equality.vars.to_numpy()[:, 0] == copy)[0]]
         assert row[1] == original
+
+
+def test_storage_capacity_is_not_copied():
+    """Copies of StorageUnit-p_nom stalled the barrier (module docstring): the limits keep the original."""
+    n = _network()
+    n.meta = {META_KEY: apply_representative_periods(n, CONFIG)}
+    n.optimize.create_model(multi_investment_periods=True)
+    m = n.model
+    sns = m.variables["Generator-p"].indexes["snapshot"]
+    add_representative_period_constraints(n, sns)
+    add_capacity_copies(n, sns)
+
+    ext = n.storage_units.index[n.storage_units.p_nom_extendable]
+    assert not ext.empty
+    original = m.variables["StorageUnit-p_nom"].labels.sel(name=ext).to_numpy()
+    copies = m.variables[NAME].labels.to_numpy()
+    for attr in ("state_of_charge", "p_dispatch", "p_store"):
+        used = m.constraints[f"StorageUnit-ext-{attr}-upper"].vars.sel(name=ext).to_numpy()
+        assert np.isin(original, used).all()
+        assert not np.isin(used, copies).any()
+    # the copies of the other capacities stay
+    equality = m.constraints[f"{NAME}-equality"].vars.to_numpy()
+    assert not np.isin(equality[:, 1], original).any()
+    assert np.isin(m.variables["Generator-p_nom"].labels.to_numpy(), equality[:, 1]).any()

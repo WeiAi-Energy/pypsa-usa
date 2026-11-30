@@ -16,6 +16,16 @@ presolve would substitute the copies back, so ``solve_network`` turns its aggreg
 nonzeros (``AA'`` from 1.6e8 to 3.8e7). Constraints
 without a snapshot dimension (policy targets, ll limits) and the objective keep the original
 variable. Apply it last in ``extra_functionality``, after every constraint has been added.
+
+Storage capacities are not copied (:data:`UNCOPIED`). With copies of ``StorageUnit-p_nom``
+the barrier lost primal feasibility in the 2040 horizon of the myopic 3072-bus test (primal
+residual back up to ~0.5 after ~100 iterations, sub-optimal termination with a gap of
+3e-3; the state-of-charge limits and the copy equalities of new batteries carried the
+largest violations); without them it converged in as many iterations. Their columns are
+short anyway (a few rows per snapshot of one unit), so leaving them out barely grows the
+factor (1.17e8 to 1.24e8 nonzeros there). ``ShadowStorage-p_nom`` (ERM, the sum of its
+group's ``StorageUnit-p_nom``) and ``Store-e_nom`` have the same structure and are left out
+with them.
 """
 
 import logging
@@ -31,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 NAME = "CapacityCopy"
 SNAPSHOT = "snapshot"
+# storage capacities keep their single column (see the module docstring)
+UNCOPIED = ("StorageUnit-p_nom", "ShadowStorage-p_nom", "Store-e_nom", "objective_constant")
 
 
 def add_capacity_copies(n, snapshots) -> None:
@@ -45,7 +57,7 @@ def add_capacity_copies(n, snapshots) -> None:
 
     capacity = np.zeros(n_labels, dtype=bool)
     for name, var in m.variables.items():
-        if SNAPSHOT in var.dims or name == "objective_constant":
+        if SNAPSHOT in var.dims or name in UNCOPIED:
             continue
         labels = var.labels.values.ravel()
         capacity[labels[labels >= 0]] = True
