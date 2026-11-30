@@ -63,6 +63,9 @@ properties:
       shared_dir:
         description: Set by cases mode (rules/cases.smk), not by hand. Run directory holding the shapes, HIFLD grid and base network every case reads.
         type: string
+      upstream_dir:
+        description: Set by cases mode (rules/cases.smk), not by hand. Run directory of the build up to add_extra_components, for a case that differs from the common config only in keys read after it.
+        type: string
 
   cases:
     description: Cases mode (rules/cases.smk). Case name -> config overrides merged onto the rest of the config; every case runs in one snakemake invocation under <run.name>/<case>/.

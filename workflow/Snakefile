@@ -173,12 +173,21 @@ if CASES:
 # Run directory of the shapes, HIFLD grid and base network: this run's own,
 # except in a case, where rules/cases.smk points it at the shared one.
 SHARED_RDIR = run.get("shared_dir") or RDIR
+# Run directory of everything up to add_extra_components: this run's own, except in a
+# case that changes only config read after it (rules/cases.smk DOWNSTREAM_CONFIG_KEYS),
+# which reuses the shared one. Its later files go to CASE_RESOURCES.
+UPSTREAM_RDIR = run.get("upstream_dir") or RDIR
 CDIR = SHARED_RDIR if not run.get("shared_cutouts") else ""
 
 LOGS = "logs/" + RDIR
 BENCHMARKS = "benchmarks/" + RDIR
 DATA = "data/"
-RESOURCES = "resources/" + RDIR if not run.get("shared_resources") else "resources/"
+RESOURCES = (
+    "resources/" + UPSTREAM_RDIR if not run.get("shared_resources") else "resources/"
+)
+# This run's (case's) own resources: prepare_network, add_sectors and line upgrades,
+# which read config a case may change without leaving the shared build.
+CASE_RESOURCES = "resources/" + RDIR if not run.get("shared_resources") else "resources/"
 RESULTS = "results/" + RDIR
 SHARED_RESOURCES = (
     "resources/" + SHARED_RDIR if not run.get("shared_resources") else "resources/"
@@ -207,6 +216,10 @@ CO2 = RESOURCES + "co2/"
 SHARED_NETWORKS = SHARED_RESOURCES + "networks/"
 SHARED_BUSMAPS = SHARED_RESOURCES + "busmaps/"
 SHARED_GEOSPATIAL = SHARED_RESOURCES + "geospatial/"
+# The files after add_extra_components that are always the run's (case's) own;
+# identical to NETWORKS / PROFILES outside cases mode.
+CASE_NETWORKS = CASE_RESOURCES + "networks/"
+CASE_PROFILES = CASE_RESOURCES + "profiles/"
 
 
 include: "rules/common.smk"
@@ -393,7 +406,7 @@ rule data_model:
             (lambda w: case_targets("data_model", w))
             if CASES
             else expand(
-                NETWORKS
+                CASE_NETWORKS
                 + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}.nc",
                 **config["scenario"],
             )

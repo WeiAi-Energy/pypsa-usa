@@ -1531,9 +1531,9 @@ def line_upgrade_files(wildcards):
         f"_s{wildcards.simpl}_c{wildcards.clusters}"
     )
     return {
-        "line_upgrade_classes": PROFILES + stem + "_classes.csv",
-        "line_upgrade_lines": PROFILES + stem + "_lines.csv",
-        "line_upgrade_hourly": PROFILES + stem + "_hourly.parquet",
+        "line_upgrade_classes": CASE_PROFILES + stem + "_classes.csv",
+        "line_upgrade_lines": CASE_PROFILES + stem + "_lines.csv",
+        "line_upgrade_hourly": CASE_PROFILES + stem + "_hourly.parquet",
     }
 
 
@@ -1562,11 +1562,11 @@ rule build_line_upgrades:
         transmission_distance_cost="repo_data/ReEDS_Constraints/transmission/transmission_distance_cost_500kVac_county.csv",
         transmission_basecost="repo_data/ReEDS_Constraints/transmission/rev_transmission_basecost.csv",
     output:
-        classes=PROFILES
+        classes=CASE_PROFILES
         + "{interconnect}/line_upgrades_{rating_year}_s{simpl}_c{clusters}_classes.csv",
-        lines=PROFILES
+        lines=CASE_PROFILES
         + "{interconnect}/line_upgrades_{rating_year}_s{simpl}_c{clusters}_lines.csv",
-        hourly=PROFILES
+        hourly=CASE_PROFILES
         + "{interconnect}/line_upgrades_{rating_year}_s{simpl}_c{clusters}_hourly.parquet",
     log:
         LOGS
@@ -1614,7 +1614,7 @@ rule prepare_network:
         ),
         line_rating=line_rating_profile,
     output:
-        NETWORKS + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}.nc",
+        CASE_NETWORKS + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}.nc",
     log:
         LOGS
         + "prepare_network/{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}.log",

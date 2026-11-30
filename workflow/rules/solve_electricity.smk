@@ -21,7 +21,7 @@ rule solve_network:
         foresight=config_provider("foresight"),
     input:
         unpack(line_upgrade_files),
-        network=NETWORKS
+        network=CASE_NETWORKS
         + "{interconnect}/elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}.nc",
         flowgates="repo_data/ReEDS_Constraints/transmission/transmission_capacity_init_AC_ba_NARIS2024.csv",
         safer_reeds="repo_data/config/policy_constraints/reeds/prm_annual.csv",
