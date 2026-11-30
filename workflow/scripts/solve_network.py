@@ -24,6 +24,7 @@ Additionally, some extra constraints specified in :mod:`solve_network` are added
 """
 
 import logging
+import re
 
 import numpy as np
 import pandas as pd
@@ -500,6 +501,32 @@ def store_myopic_period_columns(n: pypsa.Network, period: int) -> None:
         c.static[f"{attr}_{period}_opt"] = c.static[f"{attr}_opt"].where(on, 0.0)
 
 
+# columns pypsa-bill's track_iterations writes per iteration: branch capacities
+# (``s_nom_opt_<i>``, ``p_nom_<period>_opt_<i>``) and global constraint duals (``mu_<i>``)
+_ITERATION_BRANCH_COLUMN = re.compile(r"^((?:s_nom|p_nom)(?:_\d{4})?_opt)_(\d+)$")
+_ITERATION_MU_COLUMN = re.compile(r"^(mu)_(\d+)$")
+
+
+def tag_iteration_columns(n: pypsa.Network, horizon: int) -> None:
+    """
+    Add the myopic horizon to the per-iteration columns of ``track_iterations``.
+
+    Each horizon's iterative solve writes the same names (``s_nom_opt_1``, ``mu_1``, ...):
+    the next horizon would overwrite the branch columns and, renaming ``mu`` to an existing
+    ``mu_<i>``, duplicate the global constraint columns. Renamed to ``<col>_iter<i>_h<horizon>``.
+    """
+    for c, pattern in (
+        *((name, _ITERATION_BRANCH_COLUMN) for name in n.branch_components),
+        ("GlobalConstraint", _ITERATION_MU_COLUMN),
+    ):
+        static = n.components[c].static
+        renames = {
+            col: f"{m.group(1)}_iter{m.group(2)}_h{horizon}" for col in static.columns if (m := pattern.match(col))
+        }
+        if renames:
+            n.components[c].static = static.rename(columns=renames)
+
+
 def economically_retirable(n: pypsa.Network, c) -> pd.Series:
     """
     Assets of ``c`` that freeze_prior_periods leaves extendable once built, so that they can retire.
@@ -817,6 +844,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 # n.model is replaced by the next horizon's, so store this horizon's duals now
                 if "ERM" in opts:
                     store_ERM_duals(n, sns_horizon)
+                if cf_solving.get("track_iterations", False):
+                    tag_iteration_columns(n, planning_horizon)
                 adjustment = objective_to_cost_table(
                     n,
                     planning_horizon,

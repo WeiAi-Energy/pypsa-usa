@@ -136,3 +136,37 @@ def test_myopic_period_columns_of_line_upgrades():
     assert (n.lines.sssc_nom_2030_opt == 4.0).all()
     assert "dlr_capacity_2030_opt" not in n.lines
     pd.testing.assert_series_equal(n.lines.reconductored_opt, n.lines.reconductored_2030_opt, check_names=False)
+
+
+def test_tracked_iterations_keep_every_horizon():
+    """track_iterations: each horizon's iteration columns get its own name, none is overwritten or duplicated."""
+    n = triangle(180, 400)
+    n.lines["s_nom_extendable"] = True
+    n.lines["s_nom_min"] = n.lines.s_nom
+    add_dc_pair(n)
+    n.carriers.loc["gas", "co2_emissions"] = 0.5
+    n.add(
+        "GlobalConstraint", "co2", type="primary_energy", carrier_attribute="co2_emissions", sense="<=", constant=1e12
+    )
+    config = {"electricity": {}, "model_topology": {}, "solving": {"options": {}}, "lines": {"N1_derate": 1.0}}
+    solving = {
+        "solver": {"name": "highs", "options": None},
+        "solver_options": {},
+        "options": {"skip_iterations": False, "track_iterations": True, "max_iterations": 2, "min_iterations": 1},
+    }
+    n.generators["land_region"] = ""
+    mock = MagicMock()
+    mock.params.foresight = "myopic"
+    with patch.object(sn_module, "snakemake", mock, create=True):
+        sn_module.solve_network(n, config=config, solving=solving, opts=[])
+
+    for static in (n.lines, n.links, n.global_constraints):
+        assert static.columns.is_unique
+    for horizon in PERIODS:
+        assert f"s_nom_opt_iter0_h{horizon}" in n.lines
+        assert f"s_nom_opt_iter1_h{horizon}" in n.lines
+        assert f"p_nom_opt_iter1_h{horizon}" in n.links
+        assert f"mu_iter1_h{horizon}" in n.global_constraints
+    assert "s_nom_opt_1" not in n.lines and "mu_1" not in n.global_constraints
+    # the 2030 iterations are 2030's, not overwritten by 2040's larger build
+    assert n.lines.s_nom_opt_iter1_h2030.sum() < n.lines.s_nom_opt_iter1_h2040.sum()
