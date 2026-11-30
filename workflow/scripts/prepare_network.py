@@ -543,6 +543,39 @@ def check_upstream_aggregation(upstream: dict, time_resolution, rep_cfg: dict | 
         )
 
 
+def drop_small_generators(n, threshold: float) -> pd.Index:
+    """
+    Remove the generators with a fixed capacity, or an extendable capacity limit, below ``threshold`` MW.
+
+    Fixed generators by ``p_nom`` (including the existing fleet ``add_extra_components``
+    splits off a renewable site, which can be a fraction of a MW), extendable ones by a
+    finite ``p_nom_max`` (e.g. a retirement candidate of the existing fleet, a site whose
+    potential is that small); candidates without a finite limit stay. Each adds columns and
+    tiny bounds to every model for a negligible share of the capacity
+    (``electricity.min_unit_capacity``, 0 keeps all). Returns the removed generators.
+    """
+    if not threshold:
+        return pd.Index([])
+    g = n.generators
+    ext = g.p_nom_extendable.astype(bool)
+    capacity = g.p_nom.where(~ext, g.p_nom_max)
+    small = g.index[capacity < threshold]
+    if small.empty:
+        return small
+    removed = (
+        pd.DataFrame({"carrier": g.loc[small, "carrier"], "extendable": ext[small], "MW": capacity[small]})
+        .groupby(["carrier", "extendable"])
+        .MW.agg(["size", "sum"])
+        .round(2)
+    )
+    logger.info(
+        f"Removed {len(small)} generators below {threshold} MW ({capacity[small].sum():.1f} MW; "
+        f"fixed fleet {g.p_nom[~ext].sum():.0f} MW):\n{removed}"
+    )
+    n.remove("Generator", small)
+    return small
+
+
 def is_leap_year(year: int) -> bool:
     """Check if a given year is a leap year."""
     if (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0):
@@ -802,6 +835,8 @@ if __name__ == "__main__":
         fix_inter_trans_grp_transmission(n)
 
     attach_sssc(n, params.lines.get("sssc"), transport_model)
+
+    drop_small_generators(n, params.min_unit_capacity)
 
     n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
     if representative_meta:

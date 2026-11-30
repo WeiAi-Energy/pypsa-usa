@@ -181,6 +181,7 @@ electricity:
   retirement: economic                   # economic = allow early retirement at fixed cost; technical = existing capacity fixed until its lifetime ends
   retirement_carriers: [CCGT, OCGT, nuclear, coal, oil, biomass]    # conventional carriers whose existing plants may retire (as `retirement`) without new builds; extendable carriers always may
   honor_planned_retirements: true        # drop existing/proposed units at their EIA planned_generator_retirement_date (false = keep every existing unit indefinitely)
+  min_unit_capacity: 1                   # MW; prepare_network removes generators with a fixed capacity or a finite capacity limit below it (0 = keep all)
 
   # Capacity-expansion candidates. Carriers listed here get extendable
   # p_nom and pay annualized capex; carriers listed only above are

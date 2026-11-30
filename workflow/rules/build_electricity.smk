@@ -1595,6 +1595,7 @@ rule build_line_upgrades:
 
 rule prepare_network:
     params:
+        min_unit_capacity=config_provider("electricity", "min_unit_capacity", default=0),
         time_resolution=config_provider("clustering", "temporal", "resolution_elec"),
         representative_periods=config_provider(
             "clustering", "temporal", "representative_periods", default={}

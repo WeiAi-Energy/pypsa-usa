@@ -258,6 +258,7 @@ properties:
         type: array
         items: {type: string}
       honor_planned_retirements: {type: boolean}
+      min_unit_capacity: {type: number, minimum: 0}
 
       remote_contracted_resources:
         description: Attach CA-contracted out-of-state units at CA buses (see data-generators.md).

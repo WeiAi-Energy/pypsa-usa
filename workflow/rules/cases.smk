@@ -65,6 +65,7 @@ DOWNSTREAM_CONFIG_KEYS = [
     ("lines", "reconductoring"),
     ("lines", "sssc"),
     ("costs", "max_growth"),
+    ("electricity", "min_unit_capacity"),
 ]
 
 # Rules after add_extra_components that write under resources/ and read
