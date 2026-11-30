@@ -42,6 +42,7 @@ from opts.interchange import add_interchange_constraints
 from opts.interfaces import add_interface_transmission_limits
 from opts.land import add_land_use_constraints
 from opts.line_upgrades import (
+    CARRY_TOLERANCE,
     add_line_upgrade_constraints,
     attach_line_upgrades,
     correct_iterated_objective,
@@ -453,14 +454,27 @@ def carry_transmission_forward(n: pypsa.Network) -> None:
     """
     lines = n.lines
     ext = lines.s_nom_extendable.astype(bool)
-    lines.loc[ext, "s_nom_min"] = lines.loc[ext, ["s_nom_min", "s_nom_opt"]].max(axis=1)
+    lines.loc[ext, "s_nom_min"] = _raised_floor(lines.loc[ext, "s_nom_min"], lines.loc[ext, "s_nom_opt"])
     if "sssc_nom_extendable" in lines and "sssc_nom_opt" in lines:
         sssc = lines.sssc_nom_extendable.fillna(False).astype(bool)
         built = lines.loc[sssc, "sssc_nom_opt"].astype(float).fillna(0.0)
-        lines.loc[sssc, "sssc_nom_min"] = np.maximum(lines.loc[sssc, "sssc_nom_min"].astype(float), built)
+        lines.loc[sssc, "sssc_nom_min"] = _raised_floor(lines.loc[sssc, "sssc_nom_min"], built)
     links = _carried_links(n)
     links = links[n.links.loc[links, "p_nom_extendable"].astype(bool).to_numpy()]
-    n.links.loc[links, "p_nom_min"] = n.links.loc[links, ["p_nom_min", "p_nom_opt"]].max(axis=1)
+    n.links.loc[links, "p_nom_min"] = _raised_floor(n.links.loc[links, "p_nom_min"], n.links.loc[links, "p_nom_opt"])
+
+
+def _raised_floor(floor: pd.Series, built: pd.Series) -> pd.Series:
+    """
+    ``floor`` raised to ``built`` where that is at least CARRY_TOLERANCE more.
+
+    What a barrier solve without crossover leaves above the floor of a capacity it does not
+    expand (~1e-6 MW) is not carried: as a floor of the next horizon it would be a bound of
+    that size, and a floor a little above what the next final solve fixes the capacity at.
+    """
+    floor = floor.astype(float)
+    built = built.astype(float).fillna(0.0)
+    return floor.where(built - floor < CARRY_TOLERANCE, built)
 
 
 def store_myopic_period_columns(n: pypsa.Network, period: int) -> None:
@@ -519,8 +533,12 @@ def freeze_prior_periods(n: pypsa.Network, prior_period: int):
         # lock in the optimized capacity from the prior period as the starting point
         # for the next period — without this, p_nom still holds the pre-solve value
         # (e.g. 0 for a new-build), so the next period's dispatch constraints would
-        # see the wrong installed capacity
-        c.static.loc[prior, attr] = c.static.loc[prior, attr + "_opt"]
+        # see the wrong installed capacity. A capacity below CARRY_TOLERANCE is what a
+        # barrier solve without crossover leaves on an asset it does not build (~1e-6 MW):
+        # fixed, it would put bounds of that size into every snapshot of the next horizon,
+        # on which the barrier stalls, so it is dropped
+        built = c.static.loc[prior, attr + "_opt"].astype(float)
+        c.static.loc[prior, attr] = built.where(built >= CARRY_TOLERANCE, 0.0)
 
         # freeze all prior-period assets by default; the optimizer cannot add more
         # capacity through assets that have already been built

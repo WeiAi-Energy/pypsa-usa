@@ -102,6 +102,31 @@ def test_links_other_than_transmission_are_still_frozen():
     assert links.at["charger", "p_nom"] == pytest.approx(5.0)
 
 
+def test_barrier_leftovers_are_not_carried_to_the_next_horizon():
+    """Capacities a horizon left below CARRY_TOLERANCE are neither frozen nor floors."""
+    n = triangle(100, 100)
+    n.lines["s_nom_extendable"] = True
+    n.lines["s_nom_min"] = n.lines.s_nom
+    attach_sssc(n, SSSC)
+    add_dc_pair(n)
+    n.add("Carrier", "solar")
+    n.add("Generator", ["tiny", "built"], bus="c", carrier="solar", p_nom_extendable=True, build_year=2030)
+    n.config = {"electricity": {}}
+    sn_module.mark_staged_transmission(n)
+    n.generators.loc[["tiny", "built"], "p_nom_opt"] = [3e-6, 25.0]
+    n.lines["s_nom_opt"] = n.lines.s_nom_min.add([4e-3, 0.0, 30.0])
+    n.lines["sssc_nom_opt"] = [2e-6, 0.0, 12.0]
+    n.links["p_nom_opt"] = n.links.p_nom_min + 5e-3
+    s_nom_min = n.lines.s_nom_min.copy()
+    sn_module.carry_transmission_forward(n)
+    sn_module.freeze_prior_periods(n, 2030)
+    assert n.generators.at["tiny", "p_nom"] == 0.0
+    assert n.generators.at["built", "p_nom"] == pytest.approx(25.0)
+    assert n.lines.s_nom_min.tolist() == pytest.approx([s_nom_min.iloc[0], s_nom_min.iloc[1], s_nom_min.iloc[2] + 30.0])
+    assert n.lines.sssc_nom_min.tolist() == pytest.approx([0.0, 0.0, 12.0])
+    assert n.links.p_nom_min.tolist() == pytest.approx([10.0, 10.0])
+
+
 def test_myopic_period_columns_of_line_upgrades():
     n = triangle(100, 100)
     n.lines["reconductored_opt"] = [1.0, 2.0, 3.0]

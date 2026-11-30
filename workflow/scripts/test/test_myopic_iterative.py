@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pypsa
 import pytest
 import solve_network as sn_module
-from opts.line_upgrades import attach_line_upgrades
+from opts.line_upgrades import CARRY_TOLERANCE, attach_line_upgrades
 from summary import system_costs
 from test_line_upgrades import N1, upgrade_data
 from test_system_costs import network
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 PERIODS = (2030, 2040)
-TOL = 1e-3  # MW, the carried minima's tolerance (NEW_BUILD_TOLERANCE, capacity_tolerance)
+TOL = CARRY_TOLERANCE  # MW, what one horizon carries to the next may fall short by this
 
 
 def solve_myopic_iterative(n, warm_start=True, method="fp"):

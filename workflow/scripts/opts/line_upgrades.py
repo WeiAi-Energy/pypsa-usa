@@ -71,9 +71,16 @@ DIM = "upgrade_period"
 # relative DLR gains below this are set to zero: physically negligible, and in the flow
 # limits they would give coefficients down to ~1e-5
 GAP_TOLERANCE = 1e-3
-# MW of slack on the new build carried from the last myopic horizon: the solver's
-# tolerance on the capacities it is computed from
-NEW_BUILD_TOLERANCE = 1e-3
+# MW of what a myopic horizon carries to the next (upgrade shares, new build, capacities):
+# smaller values are not carried, and the floors they set are this much lower. It absorbs
+# what a barrier solve without crossover leaves on variables it does not use (~1e-6 MW)
+# and the snapping of the final solve of the iterative expansion (capacity_tolerance,
+# 1e-3 MW, on the line capacity and the held uprate), which would otherwise make a held
+# uprate or new build fall below its floor, an infeasible final solve. The shares are in MW
+# of their class; reconductoring adds (alpha - 1) MW per MW of share, so this holds for
+# capacity multipliers alpha of 1.2 and more.
+CARRY_TOLERANCE = 1e-2
+NEW_BUILD_TOLERANCE = CARRY_TOLERANCE
 
 
 class LineUpgrades:
@@ -483,9 +490,18 @@ def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index)
         current = expr.sel({DIM: first})
         coords = {d: current.indexes[d] for d in current.dims if d != "_term"}
         bound = previous.reindex(**{d: coords[d] for d in previous.dims if d in coords}, fill_value=0.0)
-        if float(abs(bound).sum()) == 0:
+        # shares the last horizon left below CARRY_TOLERANCE are not carried, the others
+        # with that much room (see CARRY_TOLERANCE)
+        carried = bound > CARRY_TOLERANCE
+        if not bool(carried.any()):
             continue
-        m.add_constraints(current, ">=", bound - 1e-9, name=f"{PREFIX}-{key}-previous_horizon")
+        m.add_constraints(
+            current,
+            ">=",
+            bound - CARRY_TOLERANCE,
+            name=f"{PREFIX}-{key}-previous_horizon",
+            mask=carried,
+        )
 
 
 def _gain(n, data, variables, names, periods, period_index, snapshots):

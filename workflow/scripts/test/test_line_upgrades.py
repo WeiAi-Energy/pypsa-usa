@@ -12,6 +12,7 @@ import xarray as xr
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from opts.line_upgrades import (
+    CARRY_TOLERANCE,
     PREFIX,
     add_line_upgrade_constraints,
     attach_line_upgrades,
@@ -296,8 +297,40 @@ def test_next_myopic_horizon_keeps_the_new_build():
     unguarded.line_upgrades, unguarded.config = n.line_upgrades, n.config
     unguarded.line_upgrade_state = {k: v for k, v in n.line_upgrade_state.items() if k != "new_build"}
     assert next_horizon(unguarded) < built - 10.0  # what the bound prevents
-    assert next_horizon(n) == pytest.approx(built, abs=2e-3)  # held at its floor (less the 1e-3 MW tolerance)
+    assert next_horizon(n) == pytest.approx(built - CARRY_TOLERANCE, abs=1e-6)  # held at its floor
     assert f"{PREFIX}-new_build-previous_horizon" in n.model.constraints
+
+
+@pytest.mark.parametrize("left", [5e-4, 5e-3])
+def test_leftover_share_of_the_last_horizon_is_not_carried(left):
+    """
+    A share the last horizon's barrier left on a class it did not reconductor is not a floor.
+
+    Below CARRY_TOLERANCE it would only force an uprate of that size (and right-hand sides of
+    that size into the model); unattractive reconductoring is not built at all.
+    """
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    classes, per_line, hourly = upgrade_data(n, reconductor_cost=1e9, dlr_cost=1e9)  # not worth it
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
+    n.line_upgrade_state = {"rho": xr.DataArray([[left]], coords={"name": ["ac"], "slot": [0]}, dims=("name", "slot"))}
+    status, condition = n.optimize.optimize_transmission_expansion_iteratively(
+        max_iterations=2, multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER
+    )
+    assert (status, condition) == ("ok", "optimal")
+    assert n.lines.at["ac", "s_nom_uprate_opt"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_carried_share_leaves_room_for_the_final_solve():
+    """A share above CARRY_TOLERANCE stays a floor, less CARRY_TOLERANCE."""
+    n = triangle(loads={2030: 120.0})
+    volume_limit(n)
+    classes, per_line, hourly = upgrade_data(n, reconductor_cost=1e9, dlr_cost=1e9)
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
+    n.line_upgrade_state = {"rho": xr.DataArray([[5.0]], coords={"name": ["ac"], "slot": [0]}, dims=("name", "slot"))}
+    n.optimize(multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER)
+    rho = float(n.model[f"{PREFIX}-rho"].solution.sum())
+    assert rho == pytest.approx(5.0 - CARRY_TOLERANCE, abs=1e-6)
 
 
 def test_objective_correction_of_a_later_horizon_skips_earlier_uprate():
