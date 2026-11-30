@@ -846,8 +846,8 @@ def attach_conventional_generators(
         ),  # enforces that plants cannot be retired/sold-off at their capital cost
         p_nom=plants.p_nom.where(plants.carrier.isin(conventional_carriers), 0),
         p_nom_extendable=plants.carrier.isin(extendable_carriers["Generator"]),
-        ramp_limit_up=plants.ramp_limit_up,
-        ramp_limit_down=plants.ramp_limit_down,
+        # ramp_limit_up=plants.ramp_limit_up,
+        # ramp_limit_down=plants.ramp_limit_down,
         efficiency=plants.efficiency.round(3),
         marginal_cost=plants.marginal_cost,
         capital_cost=plants.annualized_capex_fom,
