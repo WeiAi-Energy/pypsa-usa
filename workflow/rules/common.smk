@@ -13,6 +13,8 @@ path = workflow.source_path("../scripts/_helpers.py")
 workflow.source_path("../scripts/constants.py")
 workflow.source_path("../scripts/godeeep_cf_registry.py")
 workflow.source_path("../scripts/tax_credits.py")  # imported by _helpers
+# imported by upstream_aggregation (rules/build_electricity.smk)
+workflow.source_path("../scripts/select_representative_periods.py")
 sys.path.insert(0, os.path.dirname(path))
 
 from _helpers import validate_checksum, update_config_from_wildcards
