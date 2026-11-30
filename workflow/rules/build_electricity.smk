@@ -1429,8 +1429,6 @@ rule add_extra_components:
     resources:
         mem_mb=lambda wildcards, input, attempt: (input.size // 100000) * attempt * 2,
         walltime=config_provider("walltime", "add_extra_components", default="00:30:00"),
-    group:
-        "prepare"
     script:
         "../scripts/add_extra_components.py"
 
@@ -1625,7 +1623,5 @@ rule prepare_network:
     resources:
         walltime=config_provider("walltime", "prepare_network", default="00:30:00"),
         mem_mb=lambda wildcards, input, attempt: (input.size // 100000) * attempt * 6,
-    group:
-        "prepare"
     script:
         "../scripts/prepare_network.py"

@@ -69,8 +69,6 @@ rule add_sectors:
     benchmark:
         BENCHMARKS
         +"{interconnect}/add_sectors_elec_s{simpl}_c{clusters}_ec_l{ll}_{opts}_{sector}"
-    group:
-        "prepare"
     threads: 1
     resources:
         mem_mb=4000,
