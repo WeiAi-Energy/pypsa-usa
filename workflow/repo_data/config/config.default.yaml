@@ -579,6 +579,7 @@ solving:
     skip_iterations: false                  # skip line-iteration loop (typically true for capacity expansion)
     rolling_horizon: false                 # true = solve in time-overlapping windows
     seed: 123                              # RNG seed for noisy_costs
+    cycle_basis_time_budget: 100           # seconds pypsa-bill's search for short KVL cycles may take per sub-network (pypsa-bill default 300)
     # --- options passed into n.optimize() ---
     track_iterations: false
     iteration_method: slp                  # fp = fixed point | slp = sequential LP with adaptive proximal term (a QP per iteration; use gurobi)

@@ -588,6 +588,7 @@ properties:
           clip_p_max_pu: {type: number}
           noisy_costs: {type: boolean}
           skip_iterations: {type: boolean}
+          cycle_basis_time_budget: {type: number, minimum: 0}
           rolling_horizon: {type: boolean}
           seed: {type: integer}
           track_iterations: {type: boolean}

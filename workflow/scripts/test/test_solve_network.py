@@ -103,3 +103,12 @@ def test_infeasible_solve_logs_an_iis(tmp_path, monkeypatch, caplog):
     assert "IIS:" in text
     assert "Generator-p" in text  # the generator's dispatch bound is part of the conflict
     assert list(tmp_path.glob("*.ilp"))
+
+
+def test_cycle_basis_time_budget_is_configured():
+    cycle_basis = pytest.importorskip("pypsa.cycle_basis")
+    n = pypsa.Network()
+    sn_module.configure_cycle_basis(n, {})
+    assert cycle_basis.network_config(n).time_budget == pytest.approx(sn_module.CYCLE_BASIS_TIME_BUDGET)
+    sn_module.configure_cycle_basis(n, {"cycle_basis_time_budget": 20})
+    assert cycle_basis.network_config(n).time_budget == pytest.approx(20.0)

@@ -682,6 +682,29 @@ def finish_myopic_records(n: pypsa.Network, records: dict, logs: dict) -> None:
     logger.info(f"Myopic horizons (discounted objectives):\n{summary.to_string()}")
 
 
+# seconds pypsa-bill's search for short KVL cycles may take per sub-network
+# (`solving: options: cycle_basis_time_budget`; pypsa-bill's own default is 300)
+CYCLE_BASIS_TIME_BUDGET = 100.0
+
+
+def configure_cycle_basis(n: pypsa.Network, cf_solving: dict) -> None:
+    """
+    Set the time budget of pypsa-bill's cycle basis search for ``n``.
+
+    The search shortens the cycles of the voltage law, which keeps the barrier factor
+    sparse; on the 3072-county network the Eastern Interconnection takes ~270 s of the
+    default 300 s. A smaller budget returns the best basis found so far. Stock PyPSA has
+    no such search, and the setting is ignored.
+    """
+    try:
+        from pypsa.cycle_basis import CycleBasisConfig, configure_network
+    except ImportError:
+        return
+    budget = float(cf_solving.get("cycle_basis_time_budget", CYCLE_BASIS_TIME_BUDGET))
+    configure_network(n, CycleBasisConfig(time_budget=budget))
+    logger.info(f"Cycle basis search: at most {budget:g} s per sub-network.")
+
+
 def solve_network(n, config, solving, opts="", **kwargs):
     set_of_options = solving["solver"]["options"]
     cf_solving = solving["options"]
@@ -730,6 +753,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
     # add to network for additional_constraints
     n.config = config
     n.opts = opts
+
+    configure_cycle_basis(n, cf_solving)
 
     # pypsa-bill: AC lines and AC/DC links get one capacity per investment period in a
     # perfect-foresight solve over several periods
