@@ -534,6 +534,20 @@ def freeze_prior_periods(n: pypsa.Network, prior_period: int):
         c.static.loc[retirable, attr + "_max"] = c.static.loc[retirable, attr]
 
 
+def export_failed_horizon(n: pypsa.Network, period: int) -> None:
+    """Export ``n`` next to the solved network as ``<name>_failed_<period>.nc``; never raises."""
+    output = getattr(globals().get("snakemake"), "output", None)
+    path = getattr(output, "network", None) if output is not None else None
+    if not isinstance(path, str):
+        return
+    target = path.rsplit(".", 1)[0] + f"_failed_{period}.nc"
+    try:
+        n.export_to_netcdf(target)
+        logger.error(f"Horizon {period} failed; the network it failed with is in {target}.")
+    except Exception as err:
+        logger.error(f"Could not export the failed horizon {period}: {err!r}")
+
+
 # n.meta key of the per-horizon record of a myopic solve (objectives, status, iteration log)
 MYOPIC_META_KEY = "myopic_horizons"
 
@@ -741,14 +755,20 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 # SSSC ratings of the last one, whose build its lines keep (s_nom_min)
                 if hasattr(n, "iteration_log"):
                     del n.iteration_log
-                status, condition = run_optimize(
-                    n,
-                    rolling_horizon,
-                    skip_iterations,
-                    cf_solving,
-                    warm_start=i > 0,
-                    **kwargs,
-                )
+                try:
+                    status, condition = run_optimize(
+                        n,
+                        rolling_horizon,
+                        skip_iterations,
+                        cf_solving,
+                        warm_start=i > 0,
+                        **kwargs,
+                    )
+                except RuntimeError:
+                    # keep the state the horizon failed in (what earlier horizons built,
+                    # the carried minima) for analysis without solving them again
+                    export_failed_horizon(n, planning_horizon)
+                    raise
                 adjustment = objective_to_cost_table(
                     n,
                     planning_horizon,
