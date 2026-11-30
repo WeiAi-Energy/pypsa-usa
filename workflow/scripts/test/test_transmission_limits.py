@@ -6,6 +6,7 @@ import pytest
 from opts.bidirectional_link import add_bidirectional_link_constraints
 from opts.line_upgrades import NEW_BUILD_MAX_COLUMN, _add_new_build_max
 from opts.transmission import (
+    NO_EXPANSION_TYPE,
     add_period_transmission_limits,
     mark_staged_transmission,
     store_period_transmission_capacity,
@@ -55,7 +56,7 @@ def two_bus_network():
     return n
 
 
-def solve(n, extra=None):
+def solve(n, extra=None, **kwargs):
     def extra_functionality(n, snapshots):
         add_bidirectional_link_constraints(n)
         add_period_transmission_limits(n, snapshots)
@@ -67,6 +68,7 @@ def solve(n, extra=None):
         multi_investment_periods=True,
         solver_name="highs",
         extra_functionality=extra_functionality,
+        **kwargs,
     )
     assert status == "ok"
     store_period_transmission_capacity(n, n.investment_periods)
@@ -104,7 +106,13 @@ def test_each_period_capped():
 def test_periods_before_first_entry_stay_fixed():
     n = two_bus_network()
     set_transmission_limit_by_period(n, parse_ll_by_period("2040v1.5"))
-    solve(n)
+    # no MW*km sum for 2030, one bound per branch instead
+    assert n.global_constraints.type.to_dict() == {
+        "no_expansion_2030": NO_EXPANSION_TYPE,
+        "lv_limit_2040": "transmission_volume_expansion_limit_per_period",
+    }
+    # as solve_network: every dual assigned, the per-branch bounds' among them
+    solve(n, assign_all_duals=True)
     assert n.lines.at["ab", "s_nom_2030_opt"] == pytest.approx(100)
     assert n.lines_t.p0["ab"].loc[2030].max() == pytest.approx(100)
     assert n.lines.at["ab", "s_nom_2040_opt"] == pytest.approx(150)
@@ -348,6 +356,21 @@ def test_fix_inter_trans_grp_allows_reconductoring():
     # 100 MW today + 100 MW of uprate; the 50 MW of new circuits the limit would allow are not built
     assert n.lines.at["ab", "s_nom_opt"] == pytest.approx(200)
     assert n.lines.at["ab", "s_nom_uprate_opt"] == pytest.approx(100)
+
+
+def test_period_before_first_entry_allows_reconductoring():
+    """No new circuits before the first ll entry, but the uprate may grow."""
+    n = two_bus_network()
+    set_transmission_limit_by_period(n, parse_ll_by_period("2040v1.5"))
+    n.lines[NEW_BUILD_MAX_COLUMN] = n.lines.s_nom_max
+    n.lines["s_nom_uprate_max"] = 100.0
+    n.lines["s_nom_max"] += n.lines.s_nom_uprate_max
+    n.lines["capital_cost"] = 10.0  # the uprate first, then new circuits
+    solve(n, extra=_add_new_build_max)
+    # 2030: 100 MW today + 100 MW of uprate, no new circuits; 2040: 1.5 x 100 MW of circuits + the uprate
+    assert n.lines.at["ab", "s_nom_2030_opt"] == pytest.approx(200)
+    assert n.lines.at["ab", "s_nom_uprate_2030_opt"] == pytest.approx(100)
+    assert n.lines.at["ab", "s_nom_2040_opt"] == pytest.approx(250)
 
 
 def test_fix_inter_trans_grp_limit_counts_fixed_lines():

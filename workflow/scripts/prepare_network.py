@@ -30,6 +30,7 @@ from _helpers import (
 )
 from constants import HOURS_PER_YEAR, PLANNED_LINE_COL
 from opts.bidirectional_link import bidirectional_pairs
+from opts.transmission import NO_EXPANSION_TYPE
 from select_representative_periods import (
     META_KEY,
     UPSTREAM_META_KEY,
@@ -335,11 +336,15 @@ def set_transmission_limit_by_period(n, limits):
 
     Used for a per-period ll wildcard, and for a single ll (e.g. ``v1.1``) on a network
     with several investment periods, which then applies to every period. Each limit caps the length- or cost-weighted capacity installed by that period,
-    relative to today's. A period without its own entry takes the latest earlier one;
-    periods before the first entry get no expansion. The limits are stored as
-    GlobalConstraints of type ``transmission_*_limit_per_period`` (PyPSA ignores
-    these types) and built in solve_network, which gives every line a capacity per
-    period so that a limit binds only on what is built by its period.
+    relative to today's. A period without its own entry takes the latest earlier one.
+    The limits are stored as GlobalConstraints of type ``transmission_*_limit_per_period``
+    (PyPSA ignores these types) and built in solve_network, which gives every line a
+    capacity per period so that a limit binds only on what is built by its period.
+
+    Periods before the first entry get no expansion: a GlobalConstraint of type
+    NO_EXPANSION_TYPE, which solve_network builds as one bound per branch (no new
+    circuits; reconductoring still allowed) rather than a length-weighted sum with the
+    whole grid's MW*km (~5e8) on its right-hand side.
     """
     periods = list(n.investment_periods)
     unknown = sorted(set(limits) - set(periods))
@@ -347,12 +352,14 @@ def set_transmission_limit_by_period(n, limits):
         raise ValueError(f"ll names years {unknown} that are not planning horizons {periods}.")
 
     first = min(limits)
-    limit = (limits[first][0], "1.0")
+    before = [period for period in periods if period < first]
     by_period = {}
+    limit = limits[first]
     for period in periods:
-        limit = limits.get(period, limit)
-        by_period[period] = limit
-    logger.info(f"Setting transmission limits per period: {by_period}")
+        if period >= first:
+            limit = limits.get(period, limit)
+            by_period[period] = limit
+    logger.info(f"Setting transmission limits per period: {by_period}; no expansion in {before}")
 
     if any(factor == "opt" or float(factor) > 1.0 for _, factor in by_period.values()):
         _make_transmission_extendable(n)
@@ -360,6 +367,16 @@ def set_transmission_limit_by_period(n, limits):
         logger.info("No period allows transmission expansion; lines and links stay fixed.")
         return n
 
+    for period in before:
+        n.add(
+            "GlobalConstraint",
+            f"no_expansion_{period}",
+            type=NO_EXPANSION_TYPE,
+            investment_period=period,
+            sense="<=",
+            constant=0.0,
+            carrier_attribute="AC, DC",
+        )
     # an `opt` period gets an infinite limit, so solve_network still builds its capacity
     for period, (ll_type, factor) in by_period.items():
         con_type = "expansion_cost" if ll_type == "c" else "volume_expansion"

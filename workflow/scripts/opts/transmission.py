@@ -35,10 +35,14 @@ PERIOD_LIMIT_TYPES = {
     "transmission_volume_expansion_limit_per_period": "length",
     "transmission_expansion_cost_limit_per_period": "capital_cost",
 }
+# GlobalConstraint type of a period that builds no new circuits (prepare_network, periods
+# before the first ll entry): one bound per branch instead of a length-weighted sum
+NO_EXPANSION_TYPE = "transmission_no_expansion_per_period"
 BRANCHES = {"Line": ("s_nom", "s"), "Link": ("p_nom", "p")}
 STAGED_SWITCH = {"Line": "s_nom_staged", "Link": "p_nom_staged"}
 
 __all__ = [
+    "NO_EXPANSION_TYPE",
     "add_period_transmission_limits",
     "has_period_transmission_limits",
     "installed_capacity",
@@ -186,6 +190,11 @@ def add_period_transmission_limits(n: pypsa.Network, snapshots: pd.Index) -> Non
         if var in m.variables:
             _tie_bidirectional(n, m[var], period)
 
+    glcs = n.global_constraints
+    for _, glc in glcs[glcs.type == NO_EXPANSION_TYPE].iterrows():
+        if int(glc.investment_period) in periods:
+            _add_no_expansion(n, int(glc.investment_period), periods)
+
     limits = _period_limits(n)
     for name, glc in limits.iterrows():
         period = int(glc.investment_period)
@@ -215,6 +224,62 @@ def add_period_transmission_limits(n: pypsa.Network, snapshots: pd.Index) -> Non
         if not lhs:
             continue
         m.add_constraints(linopy.merge(lhs), "<=", glc.constant - constant, name=f"GlobalConstraint-{name}")
+
+
+def _uprate_by_name(n: pypsa.Network, period: int, periods: list, names: pd.Index):
+    """The uprate ``R`` of ``names`` in ``period`` as one expression per line (zero without one)."""
+    m = n.model
+    nominal = f"Line-{UPRATE}"
+    empty = {"vars": -1, "coeffs": 0.0, "const": 0.0}
+    if nominal not in m.variables:
+        return None
+    left = pd.Index(m[nominal].indexes["name"]).intersection(names)
+    parts = []
+    staged = period_capacity_variable("Line", UPRATE, period)
+    if period != periods[-1] and staged in m.variables:
+        in_period = left.intersection(m[staged].indexes["name"])
+        if not in_period.empty:
+            parts.append(m[staged].sel(name=in_period))
+            left = left.difference(in_period)
+    if not left.empty:
+        parts.append(m[nominal].sel(name=left))
+    if not parts:
+        return None
+    total = None
+    for part in parts:
+        expr = (1 * part).reindex(name=names, fill_value=empty)
+        total = expr if total is None else total + expr
+    return total
+
+
+def _add_no_expansion(n: pypsa.Network, period: int, periods: list) -> None:
+    """
+    No new circuits in ``period``: each AC line and AC/DC link active in it stays within its capacity.
+
+    ``S_p - R_p <= s_nom`` for a line (its uprate ``R``, reconductoring, may still grow) and
+    ``P_p <= p_nom`` for a link, with the capacity of the period as
+    :func:`add_period_transmission_limits` counts it.
+    """
+    m = n.model
+    last = periods[-1]
+    for c_name, (nom, _) in BRANCHES.items():
+        c = n.components[c_name]
+        if c.static.empty:
+            continue
+        active = c.get_active_assets(investment_period=period)
+        branches = _transmission(c).intersection(active.index[active])
+        for i, (capacity, names) in enumerate(capacity_variables(n, c_name, period, periods)):
+            ext = names.intersection(branches)
+            if ext.empty:
+                continue
+            lhs = 1 * capacity.sel(name=ext)
+            if c_name == "Line":
+                uprate = _uprate_by_name(n, period, periods, ext)
+                if uprate is not None:
+                    lhs = lhs - uprate
+            installed = installed_capacity(c, ext, nom, period, last)
+            # not "GlobalConstraint-...": PyPSA would assign its per-branch duals as one scalar
+            m.add_constraints(lhs, "<=", _da(installed), name=f"NoExpansion-{period}-{c_name}-{i}")
 
 
 def store_period_transmission_capacity(n: pypsa.Network, periods) -> None:
