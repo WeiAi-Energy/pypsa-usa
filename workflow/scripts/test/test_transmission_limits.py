@@ -4,6 +4,7 @@ import pandas as pd
 import pypsa
 import pytest
 from opts.bidirectional_link import add_bidirectional_link_constraints
+from opts.line_upgrades import NEW_BUILD_MAX_COLUMN, _add_new_build_max
 from opts.transmission import (
     add_period_transmission_limits,
     mark_staged_transmission,
@@ -54,10 +55,12 @@ def two_bus_network():
     return n
 
 
-def solve(n):
+def solve(n, extra=None):
     def extra_functionality(n, snapshots):
         add_bidirectional_link_constraints(n)
         add_period_transmission_limits(n, snapshots)
+        if extra is not None:
+            extra(n)
 
     mark_staged_transmission(n)
     status, _ = n.optimize(
@@ -310,7 +313,7 @@ def test_final_solve_takes_the_held_uprate_out_of_period_limits():
 
 
 def test_fix_inter_trans_grp_transmission():
-    """lines.expand_across_trans_grp: false fixes lines and DC links that leave a transmission group."""
+    """lines.expand_across_trans_grp: false caps lines and fixes DC links that leave a transmission group."""
     n = pypsa.Network()
     n.set_investment_periods([2030])
     n.add("Bus", ["a", "b", "c"], carrier="AC", trans_grp=["g1", "g1", "g2"])
@@ -318,13 +321,33 @@ def test_fix_inter_trans_grp_transmission():
     n.add("Link", ["ab_dc", "ac_dc"], bus0=["a", "a"], bus1=["b", "c"], carrier="DC", p_nom=50, length=100)
     set_transmission_limit(n, "v", "1.5")
     fix_inter_trans_grp_transmission(n)
-    assert n.lines.s_nom_extendable.to_dict() == {"ab": True, "bc": False}
+    # bc stays extendable for reconductoring, but builds no new circuits
+    assert n.lines.s_nom_extendable.to_dict() == {"ab": True, "bc": True}
+    assert n.lines.at["bc", "s_nom_max"] == 100
+    assert n.lines.at["ab", "s_nom_max"] == float("inf")
     assert n.links.p_nom_extendable.to_dict() == {"ab_dc": True, "ac_dc": False}
     # the volume limit still refers to all of today's transmission, now per period
     glc = n.global_constraints
     assert list(glc.index) == ["lv_limit_2030"]
     assert glc.at["lv_limit_2030", "type"] == "transmission_volume_expansion_limit_per_period"
     assert glc.at["lv_limit_2030", "constant"] == 1.5 * (2 * 100 * 100 + 2 * 50 * 100)
+
+
+@needs_uprate
+def test_fix_inter_trans_grp_allows_reconductoring():
+    """A line between two transmission groups builds no new circuits but may still be reconductored."""
+    n = two_bus_network()
+    n.buses["trans_grp"] = ["g1", "g2"]
+    set_transmission_limit_by_period(n, parse_ll_by_period("2030v1.5"))
+    fix_inter_trans_grp_transmission(n)
+    # as attach_line_upgrades: s_nom_max as set caps s0 + new circuits (S - R), the uprate comes on top
+    n.lines[NEW_BUILD_MAX_COLUMN] = n.lines.s_nom_max
+    n.lines["s_nom_uprate_max"] = 100.0
+    n.lines["s_nom_max"] += n.lines.s_nom_uprate_max
+    solve(n, extra=_add_new_build_max)
+    # 100 MW today + 100 MW of uprate; the 50 MW of new circuits the limit would allow are not built
+    assert n.lines.at["ab", "s_nom_opt"] == pytest.approx(200)
+    assert n.lines.at["ab", "s_nom_uprate_opt"] == pytest.approx(100)
 
 
 def test_fix_inter_trans_grp_limit_counts_fixed_lines():

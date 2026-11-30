@@ -245,12 +245,16 @@ def _limit_per_period(n):
 
 def fix_inter_trans_grp_transmission(n):
     """
-    Keep AC lines and AC/DC links between two ReEDS transmission groups at today's capacity.
+    Build no new circuits between two ReEDS transmission groups.
 
-    Run after the ll wildcard made transmission extendable. The lines and links stay in
-    the ll reference, so the lv/lc limit is still relative to all of today's transmission.
-    PyPSA's single lv/lc limit counts only extendable branches against that constant, so it
-    becomes a per-period limit (``opts.transmission``), which counts the fixed ones too.
+    Run after the ll wildcard made transmission extendable and after set_line_nom_max, which
+    would overwrite the cap. AC lines between two groups stay extendable with
+    ``s_nom_max = s_nom``: no new circuits, while reconductoring (attach_line_upgrades adds
+    the uprate on top of ``s_nom_max``), DLR and SSSCs stay available. AC/DC links between two
+    groups have no such upgrades and are fixed at today's capacity. All of them stay in the ll
+    reference, so the lv/lc limit is still relative to all of today's transmission. PyPSA's
+    single lv/lc limit counts only extendable branches against that constant, so with fixed
+    links it becomes a per-period limit (``opts.transmission``), which counts them too.
     """
     if "trans_grp" not in n.buses or n.buses.trans_grp.isna().any():
         missing = n.buses.index[n.buses.trans_grp.isna()] if "trans_grp" in n.buses else n.buses.index
@@ -264,15 +268,16 @@ def fix_inter_trans_grp_transmission(n):
         return grp.reindex(c.bus0).to_numpy() != grp.reindex(c.bus1).to_numpy()
 
     lines = n.lines.index[crossing(n.lines) & n.lines.s_nom_extendable.astype(bool)]
-    n.lines.loc[lines, "s_nom_extendable"] = False
+    n.lines.loc[lines, "s_nom_max"] = n.lines.loc[lines, "s_nom"]
     links = n.links[n.links.carrier.isin(["AC", "DC"]) & n.links.p_nom_extendable.astype(bool)]
     links = links.index[crossing(links)]
     n.links.loc[links, "p_nom_extendable"] = False
-    if len(lines) or len(links):
+    if len(links):
         _limit_per_period(n)
     logger.info(
-        f"Fixed {len(lines)} lines and {len(links)} AC/DC links between transmission groups "
-        "at today's capacity (lines.expand_across_trans_grp: false)."
+        f"No new circuits between transmission groups (lines.expand_across_trans_grp: false): "
+        f"{len(lines)} AC lines capped at today's capacity (reconductoring, DLR and SSSCs stay "
+        f"available) and {len(links)} AC/DC links fixed."
     )
 
 
@@ -691,8 +696,6 @@ if __name__ == "__main__":
 
     halve_paired_link_length(n)
     apply_transmission_limit(n, snakemake.wildcards.ll)
-    if not params.lines.get("expand_across_trans_grp", True):
-        fix_inter_trans_grp_transmission(n)
 
     set_line_nom_max(
         n,
@@ -701,6 +704,9 @@ if __name__ == "__main__":
         s_nom_max_ext=params.lines.get("max_extension", np.inf),
         p_nom_max_ext=params.links.get("max_extension", np.inf),
     )
+    # after set_line_nom_max, which would overwrite the cap of the lines between groups
+    if not params.lines.get("expand_across_trans_grp", True):
+        fix_inter_trans_grp_transmission(n)
 
     attach_sssc(n, params.lines.get("sssc"), transport_model)
 
