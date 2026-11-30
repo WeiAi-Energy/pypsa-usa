@@ -781,6 +781,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
     match foresight:
         case "perfect":
             run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs)
+            if "ERM" in opts:
+                store_ERM_duals(n, kwargs.get("snapshots"))
             store_period_transmission_capacity(n, n.investment_periods)
             store_period_sssc_capacity(n, n.investment_periods)
             store_line_upgrades(n)
@@ -812,6 +814,9 @@ def solve_network(n, config, solving, opts="", **kwargs):
                     # the carried minima) for analysis without solving them again
                     export_failed_horizon(n, planning_horizon)
                     raise
+                # n.model is replaced by the next horizon's, so store this horizon's duals now
+                if "ERM" in opts:
+                    store_ERM_duals(n, sns_horizon)
                 adjustment = objective_to_cost_table(
                     n,
                     planning_horizon,
@@ -897,9 +902,6 @@ if __name__ == "__main__":
         opts=opts,
         log_fn=snakemake.log.solver,
     )
-
-    if "ERM" in opts:
-        store_ERM_duals(n)
 
     n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
     if representative_meta:

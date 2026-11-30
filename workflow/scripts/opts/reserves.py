@@ -590,13 +590,30 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
         logger.info(f"Added ERM constraint for {region_name}")
 
 
-def store_ERM_duals(n):
+def _objective_weightings(n, snapshots) -> pd.Series:
+    """Objective weight of each snapshot, as PyPSA divides the duals into ``marginal_price``."""
+    weightings = n.snapshot_weightings.objective
+    if n._multi_invest:
+        weightings = weightings.mul(n.investment_period_weightings.objective, level=0, axis=0)
+    return weightings.loc[snapshots]
+
+
+def store_ERM_duals(n, snapshots=None):
     """
-    Store the ERM shadow prices as ``n.buses_t["erm_price"]``.
+    Store the ERM shadow prices of the last solve as ``n.buses_t["erm_price"]``.
 
     Each region's ERM constraint has one dual per snapshot; it is assigned to every
     bus of the region. Buses in several ERM regions get the sum of their duals, and
     buses in none get zero.
+
+    Like ``marginal_price``, each dual is divided by the objective weight of its
+    snapshot (times its investment period's objective weight in a multi-period
+    network), so ``erm_price * snapshot_weightings.objective`` summed over a period
+    is an annual value comparable with ``capital_cost``.
+
+    ``snapshots`` are the snapshots of the model just solved (default: all). Only
+    their rows are written, so a myopic solve keeps every horizon's prices when it
+    stores them after each horizon.
     """
     model = n.model
     prefix, suffix = "GlobalConstraint-", "_ERM"
@@ -604,13 +621,21 @@ def store_ERM_duals(n):
     if not erm_constraints:
         return
 
+    sns = n.snapshots if snapshots is None else snapshots
     logger.info("Storing ERM shadow prices from optimization results")
-    erm_price = pd.DataFrame(0.0, index=n.snapshots, columns=n.buses.index)
+    erm_price = pd.DataFrame(0.0, index=sns, columns=n.buses.index)
     for constraint in erm_constraints:
         region_name = constraint[len(prefix) : -len(suffix)]
         region_buses = get_region_buses(n, [region_name]).index
         # The constraint's own dual: model.dual joins every constraint's dual and fails
         # when two constraints share a dimension name with different indexes.
-        dual = model.constraints[constraint].dual.to_pandas().reindex(n.snapshots).fillna(0.0)
+        dual = model.constraints[constraint].dual.to_pandas().reindex(sns).fillna(0.0)
         erm_price[region_buses] = erm_price[region_buses].add(dual, axis=0)
-    n.buses_t["erm_price"] = erm_price
+    erm_price = erm_price.divide(_objective_weightings(n, sns), axis=0)
+
+    stored = n.buses_t.get("erm_price")
+    if stored is None or stored.empty:
+        stored = pd.DataFrame(0.0, index=n.snapshots, columns=n.buses.index)
+    stored = stored.reindex(index=n.snapshots, columns=n.buses.index, fill_value=0.0)
+    stored.loc[sns] = erm_price
+    n.buses_t["erm_price"] = stored

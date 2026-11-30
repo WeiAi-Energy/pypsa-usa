@@ -230,6 +230,50 @@ def test_multiple_non_overlapping_erms(reserve_margin_network):
     assert not erm_price_data.isnull().values.any(), "ERM price data should not contain any NaN values"
 
 
+def test_erm_price_weighted_like_marginal_price(multi_period_reserve_network):
+    """ERM duals are divided by the snapshot and investment period weights, like marginal_price."""
+    n = multi_period_reserve_network.copy()
+    n.snapshot_weightings = n.snapshot_weightings * 2.0
+    n.investment_period_weightings.loc[:, "objective"] = [3.0, 1.5]
+
+    def extra_functionality(n, sns):
+        add_ERM_constraints(n, sns, regional_erm_data={"all": 0.9})
+
+    n.optimize(solver_name="highs", multi_investment_periods=True, extra_functionality=extra_functionality)
+    store_ERM_duals(n)
+
+    dual = n.model.constraints["GlobalConstraint-all_ERM"].dual.to_pandas().reindex(n.snapshots)
+    weight = pd.Series(n.snapshots.get_level_values(0).map({2030: 6.0, 2040: 3.0}), index=n.snapshots)
+    assert (dual.abs() > 1e-6).any(), "ERM of 0.9 should bind"
+    np.testing.assert_allclose(n.buses_t.erm_price["z1"].to_numpy(), (dual / weight).to_numpy())
+
+
+def test_erm_price_stored_per_horizon(multi_period_reserve_network):
+    """Storing after each horizon's solve keeps the prices of the earlier horizons."""
+    n = multi_period_reserve_network.copy()
+
+    def extra_functionality(n, sns):
+        add_ERM_constraints(n, sns, regional_erm_data={"all": 0.9})
+
+    period = n.snapshots.get_level_values(0)
+    duals = {}
+    for horizon in n.investment_periods:
+        sns = n.snapshots[period == horizon]
+        n.optimize(
+            snapshots=sns,
+            solver_name="highs",
+            multi_investment_periods=True,
+            extra_functionality=extra_functionality,
+        )
+        store_ERM_duals(n, sns)
+        duals[horizon] = n.model.constraints["GlobalConstraint-all_ERM"].dual.to_pandas().reindex(sns)
+
+    prices = n.buses_t.erm_price["z1"]
+    for horizon, dual in duals.items():
+        assert (dual.abs() > 1e-6).any(), f"ERM of 0.9 should bind in {horizon}"
+        np.testing.assert_allclose(prices[period == horizon].to_numpy(), dual.to_numpy())
+
+
 def test_erm_increases_capacity(reserve_margin_network):
     """Test that ERM constraint of 0.14 results in more capacity built than no ERM."""
     # First run without ERM constraints
