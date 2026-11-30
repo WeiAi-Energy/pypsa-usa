@@ -1371,6 +1371,13 @@ def flowgates_for_extra_components(wildcards):
         return "repo_data/ReEDS_Constraints/transmission/transmission_capacity_init_AC_ba_NARIS2024.csv"
 
 
+def upstream_aggregation(wildcards):
+    """The Nh averaging and representative periods add_extra_components applies."""
+    from select_representative_periods import upstream_temporal_aggregation
+
+    return upstream_temporal_aggregation(config)
+
+
 rule add_extra_components:
     input:
         unpack(ambient_derate_files),
@@ -1408,6 +1415,10 @@ rule add_extra_components:
             else []
         ),
     params:
+        temporal_aggregation=upstream_aggregation,
+        representative_periods=config_provider(
+            "clustering", "temporal", "representative_periods", default={}
+        ),
         retirement=config["electricity"].get("retirement", "technical"),
         demand_response=config["electricity"].get("demand_response", {}),
         imports=config_provider("electricity", "imports", default={}),

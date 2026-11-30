@@ -32,11 +32,14 @@ from external_regions import (
     load_remote_unit_bundle,
     resolve_trade_costs,
 )
+from prepare_network import aggregate_snapshots
 from regional_cost import (
     build_bus_multipliers,
     regional_capital_cost,
     renewable_interconnection_capital_cost,
 )
+from select_representative_periods import META_KEY as REPRESENTATIVE_META_KEY
+from select_representative_periods import UPSTREAM_META_KEY
 from shapely.geometry import Point
 from tax_credits import check_tax_credit_years
 
@@ -1543,8 +1546,25 @@ def main(snakemake) -> None:
         logger.info("Applying UCAP derating to conventional generators")
         apply_ucap(n, ucap_config)
 
+    # Nh averaging and representative periods here rather than in prepare_network: every
+    # candidate of every build year carries a profile over every hour of every investment
+    # period, which build_dynamic_line_rating, build_line_upgrades and each case's
+    # prepare_network would otherwise all read
+    aggregation = snakemake.params.temporal_aggregation
+    representative_meta = None
+    if aggregation["enable"]:
+        rep_cfg = snakemake.params.representative_periods
+        n, representative_meta = aggregate_snapshots(n, aggregation["offset"], rep_cfg)
+
     n.consistency_check()
     n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
+    if aggregation["enable"]:
+        n.meta[UPSTREAM_META_KEY] = {
+            "offset": aggregation["offset"],
+            "representative": dict(rep_cfg) if representative_meta else None,
+        }
+        if representative_meta:
+            n.meta[REPRESENTATIVE_META_KEY] = representative_meta
     log_network_schema(n, stage="exit", baseline=schema_entry)
     n.export_to_netcdf(snakemake.output[0])
 

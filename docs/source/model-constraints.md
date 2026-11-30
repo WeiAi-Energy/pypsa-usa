@@ -530,7 +530,10 @@ for the formulation.
 
 ## Temporal resolution (nH, nSEG)
 
-Temporal aggregation happens in `prepare_network` before the model is built. `nH`
+Temporal aggregation happens before the model is built. `nH` averaging and representative
+periods run at the end of `add_extra_components` when every `opts` asks for the same `nH`
+(otherwise, and for `nSEG`, in `prepare_network`), so that the rules after it read the
+aggregated network rather than every hour of every investment period. `nH`
 (e.g. `3h`) resamples all time series by averaging over every `n` hours within each
 investment period, sums snapshot weightings accordingly, and rescales unit-commitment
 parameters of committable generators (`min_up_time`/`min_down_time` from hours to

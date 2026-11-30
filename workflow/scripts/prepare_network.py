@@ -30,7 +30,12 @@ from _helpers import (
 )
 from constants import HOURS_PER_YEAR, PLANNED_LINE_COL
 from opts.bidirectional_link import bidirectional_pairs
-from select_representative_periods import META_KEY, apply_representative_periods, representative_periods_enabled
+from select_representative_periods import (
+    META_KEY,
+    UPSTREAM_META_KEY,
+    apply_representative_periods,
+    representative_periods_enabled,
+)
 
 idx = pd.IndexSlice
 
@@ -103,6 +108,33 @@ def set_line_s_max_pu(n, transport_model, n1_derate=0.7):
         n.lines["s_max_pu"] = n1_derate
 
 
+def mean_over_snapshot_hours(hourly: pd.DataFrame, n) -> pd.DataFrame:
+    """
+    Mean of each column of ``hourly`` over the hours each snapshot of ``n`` stands for.
+
+    ``hourly`` runs over the weather year; a snapshot covers ``snapshot_weightings.stores``
+    hours from its timestep, relabelled to the weather year. On hourly snapshots this is
+    the value of the hour; after ``Nh`` averaging (and representative periods) it is what
+    averaging the hourly values with :func:`average_every_nhours` gives.
+    """
+    weather_year = hourly.index[0].year
+    timesteps = n.snapshots.get_level_values("timestep")
+    start = pd.DatetimeIndex([t.replace(year=weather_year) for t in timesteps])
+    first = hourly.index.get_indexer(start)
+    if (first < 0).any():
+        raise ValueError(
+            f"The hourly table does not cover snapshot {start[first < 0][0]} of weather year {weather_year}."
+        )
+    hours = np.maximum(np.rint(n.snapshot_weightings.stores.to_numpy()).astype(int), 1)
+    hours = np.minimum(hours, len(hourly) - first)
+    values = hourly.to_numpy(dtype=float)
+    mean = np.empty((len(first), values.shape[1]))
+    for h in np.unique(hours):
+        rows = np.flatnonzero(hours == h)
+        mean[rows] = values[first[rows]] if h == 1 else values[first[rows][:, None] + np.arange(h)].mean(axis=1)
+    return pd.DataFrame(mean, index=n.snapshots, columns=hourly.columns)
+
+
 def apply_dynamic_line_rating(n, fn):
     """
     Scale branch ratings by hourly relative line ratings read from ``fn``.
@@ -110,7 +142,9 @@ def apply_dynamic_line_rating(n, fn):
     ``fn`` (.parquet or .csv) holds one column per model Line or AC Link and one row
     per hour of the weather year (365-day calendar), as written by rule
     ``build_dynamic_line_rating`` from the dynamic (``dlr``) or static (``slr``)
-    ratings. Snapshots are matched by relabelling each timestep to the weather year.
+    ratings. Each snapshot takes the mean rating of the hours it stands for
+    (:func:`mean_over_snapshot_hours`), so the ratings can be applied before or
+    after ``Nh`` averaging and representative periods alike.
     The rating multiplies the static rating independently of the N-1 derate: lines
     get ``s_max_pu_t = N1_derate * rating`` (``s_max_pu`` as ``set_line_s_max_pu``
     left it), AC links ``p_max_pu_t = p_max_pu * rating``.
@@ -120,11 +154,10 @@ def apply_dynamic_line_rating(n, fn):
     rating.columns = rating.columns.astype(str)
 
     weather_year = rating.index[0].year
-    timesteps = n.snapshots.get_level_values("timestep")
-    rating = rating.reindex(pd.DatetimeIndex([t.replace(year=weather_year) for t in timesteps]))
-    if rating.isna().any().any():
-        raise ValueError(f"{fn} does not cover every snapshot of weather year {weather_year}.")
-    rating.index = n.snapshots
+    try:
+        rating = mean_over_snapshot_hours(rating, n)
+    except ValueError as err:
+        raise ValueError(f"{fn} does not cover every snapshot of weather year {weather_year}.") from err
 
     applied = 0
     for static, dynamic, attr, names in [
@@ -459,6 +492,40 @@ def rescale_uc_attrs_to_resolution(n, offset: str) -> None:
     )
 
 
+def aggregate_snapshots(n, offset: str | None, rep_cfg: dict | None):
+    """
+    ``Nh`` averaging (``offset``), then the representative periods of ``rep_cfg``.
+
+    Returns the reduced network (a new object when ``offset`` is set) and the
+    representative-period metadata (None without representative periods), for
+    ``n.meta[META_KEY]``. ``add_extra_components`` calls it on its output (see
+    ``select_representative_periods.upstream_temporal_aggregation``), ``prepare_network``
+    on a network that comes without it.
+    """
+    if offset:
+        # pandas 3 only accepts the lowercase 'h' offset alias
+        n = average_every_nhours(n, offset.lower())
+    representative_meta = None
+    if representative_periods_enabled(rep_cfg):
+        representative_meta = apply_representative_periods(n, rep_cfg)
+    return n, representative_meta
+
+
+def check_upstream_aggregation(upstream: dict, time_resolution, rep_cfg: dict | None) -> None:
+    """Refuse a network ``add_extra_components`` aggregated differently from what this ``prepare_network`` asks."""
+    wanted = {
+        "offset": time_resolution.lower() if isinstance(time_resolution, str) and time_resolution else None,
+        "representative": dict(rep_cfg) if representative_periods_enabled(rep_cfg) else None,
+    }
+    done = {"offset": upstream.get("offset") or None, "representative": upstream.get("representative") or None}
+    if wanted != done:
+        raise ValueError(
+            f"add_extra_components aggregated the snapshots as {done}, but prepare_network asks for {wanted}. "
+            "The config of both must agree (select_representative_periods.upstream_temporal_aggregation); "
+            "rebuild the _ec network.",
+        )
+
+
 def is_leap_year(year: int) -> bool:
     """Check if a given year is a leap year."""
     if (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0):
@@ -642,32 +709,41 @@ if __name__ == "__main__":
     costs = load_costs(snakemake.input.tech_costs, params.costs)
     set_line_s_max_pu(n, transport_model, params.lines["N1_derate"])
 
-    # static ratings (slr), multiplied onto N1_derate; DLR enters only as investment
-    # (lines.dlr). None where no rating table exists (see line_rating_kind in build_electricity.smk)
-    if params.line_rating:
-        apply_dynamic_line_rating(n, snakemake.input.line_rating)
-
-    # temporal averaging
     time_resolution = params.time_resolution
     is_string = isinstance(time_resolution, str)
-    if is_string and time_resolution.lower().endswith("h"):
-        # pandas 3 only accepts the lowercase 'h' offset alias, and this config
-        # knob is documented as "int H", so normalise before resampling.
-        n = average_every_nhours(n, time_resolution.lower())
+    upstream = (n.meta or {}).get(UPSTREAM_META_KEY)
+    segmented = upstream is None and is_string and time_resolution.lower().endswith("seg")
+    if upstream is not None:
+        # add_extra_components did the Nh averaging and representative periods
+        check_upstream_aggregation(upstream, time_resolution, params.representative_periods)
+        representative_meta = n.meta.get(META_KEY)
+        logger.info(f"Snapshots already aggregated by add_extra_components: {upstream}.")
+    else:
+        # segments are uneven: the ratings go on the hourly snapshots that tsam averages
+        if segmented and params.line_rating:
+            apply_dynamic_line_rating(n, snakemake.input.line_rating)
 
-    # segments with package tsam
+        # temporal averaging, then representative periods picked on the (possibly
+        # nH-averaged) series
+        if segmented:
+            if representative_periods_enabled(params.representative_periods):
+                raise ValueError(
+                    "clustering.temporal.representative_periods cannot be combined with nSEG segmentation."
+                )
+            solver_name = snakemake.config["solving"]["solver"]["name"]
+            segments = int(time_resolution.lower().replace("seg", ""))
+            n = apply_time_segmentation(n, segments, solver_name)
+            representative_meta = None
+        else:
+            offset = time_resolution if is_string and time_resolution.lower().endswith("h") else None
+            n, representative_meta = aggregate_snapshots(n, offset, params.representative_periods)
 
-    if is_string and time_resolution.lower().endswith("seg"):
-        if representative_periods_enabled(params.representative_periods):
-            raise ValueError("clustering.temporal.representative_periods cannot be combined with nSEG segmentation.")
-        solver_name = snakemake.config["solving"]["solver"]["name"]
-        segments = int(time_resolution.lower().replace("seg", ""))
-        n = apply_time_segmentation(n, segments, solver_name)
-
-    # representative periods, picked on the (possibly nH-averaged) series
-    representative_meta = None
-    if representative_periods_enabled(params.representative_periods):
-        representative_meta = apply_representative_periods(n, params.representative_periods)
+    # static ratings (slr), multiplied onto N1_derate; DLR enters only as investment
+    # (lines.dlr). None where no rating table exists (see line_rating_kind in build_electricity.smk).
+    # Each snapshot takes the mean rating of its hours: the same as rating every hour before
+    # the averaging above.
+    if params.line_rating and not segmented:
+        apply_dynamic_line_rating(n, snakemake.input.line_rating)
 
     # Investment period weightings, after the temporal aggregation above: setting
     # investment_periods on its copy of the network (average_every_nhours) resets them to 1

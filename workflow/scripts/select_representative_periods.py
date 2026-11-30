@@ -1,8 +1,10 @@
 """
 Representative periods for electricity-only networks.
 
-``prepare_network`` calls :func:`apply_representative_periods` when
-``clustering.temporal.representative_periods.enable`` is true. Per investment
+:func:`apply_representative_periods` runs when
+``clustering.temporal.representative_periods.enable`` is true, after the ``Nh``
+averaging: at the end of ``add_extra_components`` (see
+:func:`upstream_temporal_aggregation`), or in ``prepare_network`` otherwise. Per investment
 period, it keeps three extreme periods and ``number`` typical periods of the
 network's own time series and drops every other snapshot.
 
@@ -71,6 +73,42 @@ FEATURES = ("wind", "solar", "load")
 def representative_periods_enabled(rep_cfg) -> bool:
     """Whether the ``clustering.temporal.representative_periods`` block switches the feature on."""
     return bool((rep_cfg or {}).get("enable", False))
+
+
+#: ``n.meta`` key of the temporal aggregation ``add_extra_components`` applied
+UPSTREAM_META_KEY = "temporal_aggregation"
+
+
+def upstream_temporal_aggregation(config: dict) -> dict:
+    """
+    The ``Nh`` averaging and representative periods ``add_extra_components`` applies.
+
+    Returns ``{"enable": bool, "offset": "2h" or None}``. Its output, read by
+    ``build_dynamic_line_rating``, ``build_line_upgrades`` and ``prepare_network``,
+    otherwise holds every hour of every investment period, with one profile per
+    candidate and build year. The resolution comes from
+    ``clustering.temporal.resolution_elec`` or, as ``prepare_network`` reads it,
+    from the ``Nh`` of ``scenario.opts``; it must be the same for every ``opts``.
+    Segmentation (``nSEG``), or ``opts`` that disagree, leave the aggregation to
+    ``prepare_network``.
+    """
+    import re
+
+    temporal = (config.get("clustering") or {}).get("temporal") or {}
+    configured = temporal.get("resolution_elec")
+    configured = configured.lower() if isinstance(configured, str) and configured else None
+    resolutions = set()
+    for opts in config.get("scenario", {}).get("opts") or [""]:
+        # an Nh / nSEG option overrides the config, as update_config_from_wildcards does
+        found = [o.lower() for o in str(opts).split("-") if re.fullmatch(r"\d+(h|seg)", o, re.IGNORECASE)]
+        resolutions.add(found[0] if found else configured)
+    if len(resolutions) != 1:
+        return {"enable": False, "offset": None}
+    (resolution,) = resolutions
+    if resolution is not None and resolution.endswith("seg"):
+        return {"enable": False, "offset": None}
+    enable = resolution is not None or representative_periods_enabled(temporal.get("representative_periods"))
+    return {"enable": enable, "offset": resolution}
 
 
 def _capacity_factor(n, period, carriers) -> pd.Series:
