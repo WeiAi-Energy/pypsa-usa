@@ -552,7 +552,7 @@ def attach_multihorizon_egs(
     if gens.empty or len(n.investment_periods) == 1:
         return
 
-    lifetime = 25  # Following EGS supply curves by Aljubran et al. (2024)
+    lifetime = costs.at["EGS", "lifetime"]  # the ReEDS maximum age (repo_data/costs/egs_costs.csv)
     base_year = n.investment_periods[0]
     learning_ratio = costs.loc["EGS", "capex_per_kw"] / costs_dict[base_year].loc["EGS", "capex_per_kw"]
     capital_cost = learning_ratio * gens["capital_cost"]

@@ -62,6 +62,7 @@ def test_attach_hydro_builds_the_fleet_from_eia(tmp_path):
             "plant_id_eia": [1, 1, 9],
             "latitude": [45.0, 45.0, 40.0],
             "longitude": [-120.0, -120.0, -110.0],
+            "lifetime": [300.0, 30.0, 100.0],  # unit 1b retires in 2045, e.g. announced
         },
         index=["unit 1a", "unit 1b", "unit 9"],
     )
@@ -93,5 +94,7 @@ def test_attach_hydro_builds_the_fleet_from_eia(tmp_path):
     gen = hydro.loc["hydro 1 b1"]
     assert gen.p_nom == pytest.approx(100.0)
     assert gen.build_year == round(0.6 * 1950 + 0.4 * 2015)
+    # the plant retires in the capacity-weighted retirement year of its units
+    assert gen.build_year + gen.lifetime == pytest.approx(0.6 * 2250 + 0.4 * 2045)
     assert not gen.p_nom_extendable
     assert n.generators_t.p_max_pu["hydro 1 b1"].tolist() == pytest.approx([0.875] * 24)

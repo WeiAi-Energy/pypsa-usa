@@ -393,6 +393,29 @@ def load_powerplants(
     return plants
 
 
+def unit_lifetimes(plants: pd.DataFrame, costs: pd.DataFrame, data_year: int) -> pd.Series:
+    """
+    Lifetime of each EIA unit: the years from its build year to the year ReEDS retires it.
+
+    As ReEDS_Input_Processing ``nems_database_processing/d1_set_retire_years.py``: a unit
+    retires in its announced year (a ``generator_retirement_date`` before the 2100 sentinel of
+    :func:`load_powerplants`), otherwise after the lifetime of its carrier (``costs.lifetime``,
+    the ReEDS maximum ages; pumped storage 100 years, the ReEDS default 100 without one). A
+    unit already past that age in ``data_year``, the year of the fleet data, gets 10-year
+    extensions until it retires at least 10 years after ``data_year``. ReEDS counts the age
+    from a refurbishment year where NEMS has one; EIA-860 has none.
+    """
+    lifetime = plants.carrier.map(costs.lifetime)
+    lifetime = lifetime.where(plants.carrier != "battery", costs.at["4hr_battery_storage", "lifetime"])
+    lifetime = lifetime.where(plants.prime_mover_code != "PS", 100.0).fillna(100.0)
+
+    natural = plants.build_year + lifetime
+    overdue = natural <= data_year
+    natural = natural.where(~overdue, natural + np.ceil((data_year + 10 - natural) / 10) * 10)
+    announced = pd.to_datetime(plants.generator_retirement_date).dt.year
+    return announced.where(announced < 2100).fillna(natural) - plants.build_year
+
+
 def match_nearest_bus(plants_subset, buses_subset):
     """Assign the nearest bus to each plant in the given subsets."""
     if plants_subset.empty or buses_subset.empty:
@@ -727,9 +750,13 @@ def attach_renewable_capacities_to_atlite(
         generators_tech["sub_assignment"] = generators_tech.bus
         plants_filt["sub_assignment"] = plants_filt.bus_assignment
 
+        fields = ["build_year"]
+        if "lifetime" in plants_filt:
+            plants_filt["retire_year"] = plants_filt.build_year + plants_filt.lifetime
+            fields.append("retire_year")
         build_year_avg = plants_filt.groupby(["sub_assignment"])[plants_filt.columns].apply(
             lambda x: pd.Series(
-                {field: weighted_avg(x, field, "p_nom") for field in ["build_year"]},
+                {field: weighted_avg(x, field, "p_nom") for field in fields},
             ),
         )
 
@@ -757,6 +784,9 @@ def attach_renewable_capacities_to_atlite(
             build_year_avg.build_year,
         ).dropna()
         n.generators.loc[mapped_values.index, "build_year"] = mapped_values.round().astype(int)
+        if "retire_year" in build_year_avg:
+            retire = generators_tech.sub_assignment.map(build_year_avg.retire_year).dropna()
+            n.generators.loc[retire.index, "lifetime"] = retire - n.generators.loc[retire.index, "build_year"]
 
 
 def attach_conventional_generators(
@@ -852,7 +882,7 @@ def attach_conventional_generators(
         marginal_cost=plants.marginal_cost,
         capital_cost=plants.annualized_capex_fom,
         build_year=plants.build_year.astype(int).fillna(0),
-        lifetime=plants.carrier.map(costs.lifetime),
+        lifetime=plants.get("lifetime", plants.carrier.map(costs.lifetime)),
         committable=unit_commitment,
         **committable_attrs,
     )
@@ -1225,7 +1255,7 @@ def attach_battery_storage(
         capital_cost=costs.at["4hr_battery_storage", "opex_fixed_per_kw"] * 1e3,
         max_hours=plants_filt.energy_storage_capacity_mwh / plants_filt.p_nom / 0.85**0.5,
         build_year=plants_filt.build_year,
-        lifetime=costs.at["4hr_battery_storage", "lifetime"],
+        lifetime=plants_filt.get("lifetime", costs.at["4hr_battery_storage", "lifetime"]),
         efficiency_store=0.85**0.5,
         efficiency_dispatch=0.85**0.5,
         cyclic_state_of_charge=True,
@@ -1291,7 +1321,7 @@ def attach_phs_storage(
         p_nom=plants_filt.p_nom,
         p_nom_extendable=False,
         build_year=plants_filt.build_year.astype(int),
-        lifetime=np.inf,
+        lifetime=plants_filt.get("lifetime", np.inf),
         # max_hours is stored energy over p_nom; the ReEDS hours are discharge energy
         max_hours=hours / efficiency_dispatch,
         efficiency_store=efficiency_dispatch,
@@ -2105,13 +2135,15 @@ def attach_hydro(
         return
     add_missing_carriers(n, ["hydro"])
 
+    retire_year = units.build_year + units.get("lifetime", np.inf)
     fleet = (
-        units.assign(weighted_year=units.build_year * units.p_nom)
+        units.assign(weighted_year=units.build_year * units.p_nom, weighted_retire=retire_year * units.p_nom)
         .groupby(["plant_id_eia", "bus_assignment"])
-        .agg(p_nom=("p_nom", "sum"), weighted_year=("weighted_year", "sum"))
+        .agg(p_nom=("p_nom", "sum"), weighted_year=("weighted_year", "sum"), weighted_retire=("weighted_retire", "sum"))
         .reset_index()
     )
     fleet["build_year"] = (fleet.weighted_year / fleet.p_nom).round().astype(int)
+    fleet["lifetime"] = fleet.weighted_retire / fleet.p_nom - fleet.build_year
     fleet.index = "hydro " + fleet.plant_id_eia.astype(str) + " " + fleet.bus_assignment.astype(str)
 
     def site_coords(code: str) -> pd.DataFrame:
@@ -2154,7 +2186,7 @@ def attach_hydro(
         carrier="hydro",
         weight=1.0,
         build_year=fleet.build_year,
-        lifetime=np.inf,
+        lifetime=fleet.lifetime,
     )
     cf = (p_max_pu.mean() * fleet.p_nom).sum() / fleet.p_nom.sum()
     fallback_mw = fleet.p_nom[fleet.plant_id_eia.isin(fallback)].sum()
@@ -2243,6 +2275,9 @@ def main(snakemake):
         interconnect=interconnection,
         honor_planned_retirements=snakemake.config["electricity"].get("honor_planned_retirements", True),
     )
+    # retirement as ReEDS sets it; the fleet data are of the year its latest unit came online
+    data_year = int(plants.loc[plants.operational_status == "existing", "build_year"].max())
+    plants["lifetime"] = unit_lifetimes(plants, costs, data_year)
 
     # California's out-of-state CONTRACTED resources are physically outside a
     # CA-scoped footprint, so filter_plants_by_region below drops them. Stash the

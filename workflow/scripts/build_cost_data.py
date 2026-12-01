@@ -36,35 +36,35 @@ EMISSIONS_DATA = [
     },  # AEO 2023
 ]
 
+# Lifetimes (years) as the ReEDS maximum ages, inputs/plant_characteristics/maxage.csv of
+# https://github.com/ReEDS-Model/ReEDS (main, 5ac71fdb, 2026-11-25), with the ReEDS tech each
+# carrier takes. They set when a unit retires; capex is annualized over the cost recovery period.
 LIFETIME_DATA = [
-    {"pypsa-name": "coal", "parameter": "lifetime", "value": 70},
-    {"pypsa-name": "oil", "parameter": "lifetime", "value": 55},  # using gas CT
-    # Confirm with Jabs / NREL. 30 is way too small
-    {"pypsa-name": "geothermal", "parameter": "lifetime", "value": 70},
-    {"pypsa-name": "waste", "parameter": "lifetime", "value": 55},  # using gas CT
-    {"pypsa-name": "CCGT", "parameter": "lifetime", "value": 55},
-    {"pypsa-name": "OCGT", "parameter": "lifetime", "value": 55},
-    {"pypsa-name": "CCGT-95CCS", "parameter": "lifetime", "value": 55},
-    {"pypsa-name": "CCGT-97CCS", "parameter": "lifetime", "value": 55},
-    {"pypsa-name": "coal-95CCS", "parameter": "lifetime", "value": 70},
-    {"pypsa-name": "coal-99CCS", "parameter": "lifetime", "value": 70},
-    {"pypsa-name": "SMR", "parameter": "lifetime", "value": 40},
-    {"pypsa-name": "nuclear", "parameter": "lifetime", "value": 60},
-    {"pypsa-name": "biomass", "parameter": "lifetime", "value": 45},
-    {"pypsa-name": "offwind_floating", "parameter": "lifetime", "value": 30},
-    {"pypsa-name": "offwind", "parameter": "lifetime", "value": 30},
-    {"pypsa-name": "onwind", "parameter": "lifetime", "value": 30},
-    {"pypsa-name": "solar", "parameter": "lifetime", "value": 30},
-    {
-        "pypsa-name": "2hr_battery_storage",
-        "parameter": "lifetime",
-        "value": 20,
-    },  # inquired with NREL on why they have CRP of 20 but lifetime of 15
-    {"pypsa-name": "4hr_battery_storage", "parameter": "lifetime", "value": 20},
-    {"pypsa-name": "6hr_battery_storage", "parameter": "lifetime", "value": 20},
-    {"pypsa-name": "8hr_battery_storage", "parameter": "lifetime", "value": 20},
-    {"pypsa-name": "10hr_battery_storage", "parameter": "lifetime", "value": 20},
-]  # https://github.com/NREL/ReEDS-2.0/blob/e65ed5ed4ffff973071839481309f77d12d802cd/inputs/plant_characteristics/maxage.csv#L4
+    {"pypsa-name": "coal", "parameter": "lifetime", "value": 70},  # coal-new, CoalOld*
+    {"pypsa-name": "oil", "parameter": "lifetime", "value": 55},  # o-g-s
+    {"pypsa-name": "geothermal", "parameter": "lifetime", "value": 30},  # geothermal, geohydro_allkm
+    # landfill gas: 100 years in ReEDS_Input_Processing d1_set_retire_years.py
+    {"pypsa-name": "waste", "parameter": "lifetime", "value": 100},
+    {"pypsa-name": "CCGT", "parameter": "lifetime", "value": 55},  # Gas-CC
+    {"pypsa-name": "OCGT", "parameter": "lifetime", "value": 55},  # Gas-CT
+    {"pypsa-name": "CCGT-95CCS", "parameter": "lifetime", "value": 55},  # Gas-CC-CCS_mod
+    {"pypsa-name": "CCGT-97CCS", "parameter": "lifetime", "value": 55},  # Gas-CC-CCS_max
+    {"pypsa-name": "coal-95CCS", "parameter": "lifetime", "value": 70},  # coal-CCS_mod
+    {"pypsa-name": "coal-99CCS", "parameter": "lifetime", "value": 70},  # coal-CCS_max
+    {"pypsa-name": "SMR", "parameter": "lifetime", "value": 80},  # Nuclear-SMR
+    {"pypsa-name": "nuclear", "parameter": "lifetime", "value": 80},  # Nuclear
+    {"pypsa-name": "biomass", "parameter": "lifetime", "value": 45},  # biopower
+    {"pypsa-name": "hydro", "parameter": "lifetime", "value": 300},  # hydro, hyd*
+    {"pypsa-name": "offwind_floating", "parameter": "lifetime", "value": 30},  # wind-ofs
+    {"pypsa-name": "offwind", "parameter": "lifetime", "value": 30},  # wind-ofs
+    {"pypsa-name": "onwind", "parameter": "lifetime", "value": 30},  # wind-ons
+    {"pypsa-name": "solar", "parameter": "lifetime", "value": 30},  # upv
+    {"pypsa-name": "2hr_battery_storage", "parameter": "lifetime", "value": 30},  # battery_li
+    {"pypsa-name": "4hr_battery_storage", "parameter": "lifetime", "value": 30},
+    {"pypsa-name": "6hr_battery_storage", "parameter": "lifetime", "value": 30},
+    {"pypsa-name": "8hr_battery_storage", "parameter": "lifetime", "value": 30},
+    {"pypsa-name": "10hr_battery_storage", "parameter": "lifetime", "value": 30},
+]
 
 # NREL ATB release read from PUDL (first carried by PUDL v2026.9.0). The 2025 ATB
 # replaced the Market / R&D financial cases with cost-driver cases crossed with a
