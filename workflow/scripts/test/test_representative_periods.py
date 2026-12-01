@@ -326,7 +326,7 @@ def test_ramp_limits_dropped_between_periods(representative_network):
         assert before[name] - int((n.model.constraints[name].labels != -1).sum()) == len(starts) - len(PERIODS)
 
 
-def test_erm_shadow_storage_cycles_within_each_period(representative_network):
+def test_erm_storage_credit_uses_the_energy_of_the_block(representative_network):
     n = representative_network
 
     def extra_functionality(n, sns):
@@ -337,13 +337,12 @@ def test_erm_shadow_storage_cycles_within_each_period(representative_network):
     assert status == "ok"
 
     _, starts, ends = _blocks(n)
-    sol = n.model.solution
-    group = n.erm_storage_groups.at["battery", "group"]
-    soc = sol["ShadowStorage-state_of_charge"].sel(group=group).to_numpy()
-    store = sol["ShadowStorage-p_store"].sel(group=group).to_numpy()
-    dispatch = sol["ShadowStorage-p_dispatch"].sel(group=group).to_numpy()
-    np.testing.assert_allclose(
-        soc[starts],
-        soc[ends] + 0.9 * store[starts] - dispatch[starts] / 0.9,
-        atol=1e-5,
-    )
+    sns = n.model.variables["Generator-p"].indexes["snapshot"]
+    credit = n.model.solution["ERMStorage-p"].sel(name="battery").to_numpy()
+    soc = n.storage_units_t.state_of_charge.loc[sns, "battery"].to_numpy()
+    hours = n.snapshot_weightings.stores.loc[sns].to_numpy()
+    # the first snapshot of each block starts from the energy at the end of that block
+    soc_start = np.roll(soc, 1)
+    soc_start[starts] = soc[ends]
+    assert (credit <= 0.9 * soc_start / hours + 1e-5).all()
+    assert (credit <= n.storage_units.at["battery", "p_nom_opt"] + 1e-5).all()

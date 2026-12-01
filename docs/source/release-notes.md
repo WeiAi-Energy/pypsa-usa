@@ -28,12 +28,12 @@
 - **Ramp limits are rescaled to the snapshot length for every generator**, not only with
   unit commitment: they are given per hour, and PyPSA applies them per snapshot.
 
-- **The ERM's shadow storage is grouped**: storage units with the same parameters,
-  activity and ERM regions share one shadow storage of their summed capacity
-  (`ShadowStorage-*`, groups in `n.erm_storage_groups`), which gives the same optimum with
-  far fewer variables (on the 3072-county test, ~0.9 M shadow columns before). Shadow
-  storage exists only where its units are active; before, a unit built in a later period
-  had unconstrained shadow variables in the earlier ones.
+- **Storage enters the ERM with its discharge capacity and stored energy**: the shadow
+  storage (`ShadowStorage-*`, `n.erm_storage_groups`) is gone. Each storage unit in an ERM
+  region gets a credit `ERMStorage-p` per snapshot, at most `p_max_pu * p_nom` and at most
+  `efficiency_dispatch * soc / elapsed_hours`, with the state of charge of its actual
+  operation at the start of the snapshot (`elapsed_hours` = `snapshot_weightings.stores`).
+  Charging no longer counts against the margin.
 
 - **Representative periods follow the regional weather** (`clustering: temporal:
   representative_periods: region`, `nerc_reg` by default). The typical periods are

@@ -7,8 +7,8 @@ The snapshots keep their real timestamps, so consecutive snapshots of two blocks
 months apart, and every constraint that links a snapshot to the one before it has
 to stop at block boundaries:
 
-* storage balances (``StorageUnit-energy_balance``, ``Store-energy_balance``, and
-  the ERM's shadow ``StorageUnit-energy_balance_RESERVES``) cycle within each block:
+* storage balances (``StorageUnit-energy_balance``, ``Store-energy_balance``) cycle
+  within each block (the ERM's storage credit reads its energy from the same balance):
   the first snapshot of a block follows its last. Every storage asset cycles this
   way, whatever its cyclic flags say;
 * ramp limits are dropped at the first snapshot of each block.

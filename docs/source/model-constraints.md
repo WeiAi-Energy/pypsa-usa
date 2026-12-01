@@ -152,12 +152,11 @@ different rates; see {ref}`sector emission targets <data-sector-coupling>`.
 ## Energy reserve margin (ERM)
 
 The ERM constraint requires each region to hold firm, deliverable capacity above its demand
-in **every snapshot**, not just at annual peak. Its distinguishing feature is that
-contributions must be *energy-backed*: storage and transmission contribute through a shadow
-("reserve") dispatch that must itself satisfy the full set of operational constraints —
-storage energy balance, dispatch bounds, and line/link ratings. This prevents storage from
-being credited for power it could not sustain and transmission from wheeling reserve that
-lines could not carry.
+in **every snapshot**, not just at annual peak. As in GenX's capacity reserve margin, there is
+one row per region and snapshot: the region's reserve capacity plus its actual net imports
+must cover {math}`(1 + m_R)` times its demand. Contributions are *energy-backed*: storage is
+credited only up to the energy it holds, and transmission only with the flows it actually
+carries across the region boundary.
 
 **Trigger:** `ERM` token in `{opts}`; margins configured under `electricity: erm` as
 `{region: margin}` (default `{'all': 0.15}`). A margin of `nerc` (or `static`) instead
@@ -165,40 +164,41 @@ takes the NERC region's (bus `nerc_reg`) margin per planning horizon from that c
 ReEDS's `policy_constraints/reeds/prm_annual.csv` (the 2025 NERC LTRA Reference Margin
 Levels).
 
-For every region {math}`R` with margin {math}`m_R`, auxiliary reserve variables are
-added for storage units, lines and links, mirroring the real dispatch variables and subject
-to the same bounds and storage energy balances (suffixed `_RESERVES` in the model). The
-nodal reserve adequacy constraint is:
-
 \begin{align*}
-    &\ \text{let:} \\
-    &\ \hspace{1cm} G^{ext}_n, G^{fix}_n \hspace{0.5cm} \text{Extendable / fixed generators at bus } n \\
-    &\ \hspace{1cm} S_n \hspace{1.55cm} \text{Storage units at bus } n \\
-    &\ \hspace{1cm} L_R \hspace{1.5cm} \text{Lines and links with both endpoints in } R \\
-    &\ \hspace{1cm} \tilde{p}^{dis}_{s,t}, \tilde{p}^{sto}_{s,t} = \text{Reserve discharge / charge of storage unit } s \\
-    &\ \hspace{1cm} \tilde{f}_{\ell,t} = \text{Reserve flow on branch } \ell \\
-    &\ \hspace{1cm} K_{n\ell} = \text{Signed incidence: } -1 \text{ at the sending bus, } +1 \text{ at the receiving bus} \\
-    &\ \hspace{1cm} \eta_\ell = \text{Link efficiency, applied to deliveries only (1 for lines)} \\
-    &\ \hspace{1cm} m_R = \text{Reserve margin of region } R \\
-    &\ s.t. \\
+    &\ \text{let:} \
+    &\ \hspace{1cm} G^{ext}_R, G^{fix}_R \hspace{0.5cm} \text{Extendable / fixed generators in } R \
+    &\ \hspace{1cm} S_R \hspace{1.55cm} \text{Storage units in } R \
+    &\ \hspace{1cm} c_{s,t} \hspace{1.3cm} \text{ERM credit of storage unit } s \text{ (variable \texttt{ERMStorage-p})} \
+    &\ \hspace{1cm} \Delta t_t \hspace{1.25cm} \text{Duration of snapshot } t \text{ (\texttt{snapshot\_weightings.stores}, h)} \
+    &\ \hspace{1cm} e^{0}_{s,t} \hspace{1.25cm} \text{State of charge of } s \text{ at the start of } t \text{, after the standing loss of } t \
+    &\ \hspace{1cm} B_R \hspace{1.5cm} \text{Lines and links crossing the boundary of } R \
+    &\ \hspace{1cm} f^{in}_{\ell,t} \hspace{1.15cm} \text{Flow of branch } \ell \text{ into } R \text{ (negative out of it), links scaled by their efficiency on inflow} \
+    &\ \hspace{1cm} m_R \hspace{1.45cm} \text{Reserve margin of region } R \
+    &\ s.t. \
     &\ \hspace{1cm}
-    \sum_{g \in G^{ext}_n} \bar{p}_{g,t} P^{nom}_g
-    + \sum_{s \in S_n} \left( \tilde{p}^{dis}_{s,t} - \tilde{p}^{sto}_{s,t} \right)
-    + \sum_{\ell \in L_R} K_{n\ell} \, \eta_\ell \, \tilde{f}_{\ell,t} \\
-    &\ \hspace{2cm} \geq\; (1 + m_R) \, d_{n,t}
-    - \sum_{g \in G^{fix}_n} \bar{p}_{g,t} \, p^{nom}_g
-    \hspace{0.5cm} \forall_{n \in R,\; t}
+    \sum_{g \in G^{ext}_R} \bar{p}_{g,t} P^{nom}_g
+    + \sum_{s \in S_R} c_{s,t}
+    + \sum_{\ell \in B_R} f^{in}_{\ell,t}
+    \;\geq\; (1 + m_R) \sum_{n \in R} d_{n,t}
+    - \sum_{g \in G^{fix}_R} \bar{p}_{g,t} \, p^{nom}_g
+    \hspace{0.5cm} \forall_{t} \
+    &\ \hspace{1cm} 0 \leq c_{s,t} \leq \bar{p}_{s,t} P^{nom}_s,
+    \hspace{0.5cm}
+    c_{s,t} \leq \eta^{dis}_{s,t} \, e^{0}_{s,t} / \Delta t_t
+    \hspace{0.5cm} \forall_{s,t}
 \end{align*}
 
+{math}`e^{0}_{s,t}` is taken from the storage energy balance of snapshot {math}`t`,
+{math}`e^{0}_{s,t} = e_{s,t} + \Delta t_t \left( p^{dis}_{s,t} / \eta^{dis}_{s,t} - \eta^{sto}_{s,t} p^{sto}_{s,t} + p^{spill}_{s,t} - p^{inflow}_{s,t} \right)`,
+so it follows the storage's own cycling (cyclic, per period, or per representative period).
 Generators are credited at their availability {math}`\bar{p}_{g,t}`, i.e. the capacity
-factor of that snapshot. Only branches with **both** endpoints in {math}`R` contribute —
-reserve is shared within a region but not imported across its boundary. All terms are
+factor of that snapshot. Flows inside the region do not enter. All terms are
 activity-masked by build year and lifetime in multi-horizon
 models. In planning horizons for which the `electricity: regional_Co2_limits` table has a
 row with `regions: all` and `limit: 0` (read whether or not `REM` is in `{opts}`),
-carriers with positive CO2 intensity receive no capacity credit. A bus in {math}`R` with
-no extendable generator, storage unit or in-region branch — an empty left-hand side — and
-a non-zero right-hand side raises an error rather than an infeasible model.
+carriers with positive CO2 intensity receive no capacity credit. A snapshot whose
+left-hand side is empty and whose right-hand side is positive raises an error rather than
+an infeasible model.
 
 The dual of this constraint is stored per bus and snapshot as `n.buses_t["erm_price"]`
 ($/MW per snapshot) when solving with `ERM`, enabling capacity-price analysis.
@@ -569,8 +569,7 @@ active in the period with their `p_nom_max` as weights, and total demand.
 
 Snapshots keep their real timestamps. The `objective` and `generators` weightings carry
 the period weights; `stores` keeps the timestep length, so storage balances measure
-elapsed time correctly. In `solve_network`, every storage asset (including the ERM's
-shadow state of charge) cycles within each period, and ramp limits are dropped at period
+elapsed time correctly. In `solve_network`, every storage asset cycles within each period, and ramp limits are dropped at period
 boundaries. Minimum up/down times of committable generators are not split at period
 boundaries. The selected periods are stored in `n.meta["representative_periods"]` of the
 prepared and solved networks.

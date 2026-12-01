@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 from linopy import merge
 from opts._helpers import get_region_buses
-from opts.representative_periods import previous_in_block
 from xarray import DataArray
 
 logger = logging.getLogger(__name__)
@@ -107,183 +106,71 @@ def _margin_per_snapshot(n, sns, erm):
     return margin
 
 
-# The ERM's shadow storage. Every storage unit in an ERM region gets a shadow operation
-# (dispatch, charge, state of charge) that only the ERM sees, as in GenX's capacity reserve
-# margin. The ERM constraint uses only the shadow's regional sum, so units with the same
-# parameters, activity and ERM regions share one shadow storage of their summed capacity:
-# a feasible profile of the group, split in proportion to capacity, is feasible for every
-# member (all its constraints are homogeneous in the capacity), and the members' profiles
-# sum to a feasible group profile. Units with time-varying parameters, inflow or an initial
-# state of charge stay on their own.
-SHADOW = "ShadowStorage"  # not "StorageUnit-...": PyPSA maps StorageUnit-<attr> variables onto n.storage_units
-GROUP = "group"
-GROUP_STATIC = [
-    "sign",
-    "max_hours",
-    "p_max_pu",
-    "p_min_pu",
-    "efficiency_store",
-    "efficiency_dispatch",
-    "standing_loss",
-    "cyclic_state_of_charge",
-    "cyclic_state_of_charge_per_period",
-    "state_of_charge_initial_per_period",
-]
-GROUP_TIME_VARYING = ["p_max_pu", "p_min_pu", "efficiency_store", "efficiency_dispatch", "standing_loss", "inflow"]
-_EMPTY_TERM = {"vars": -1, "coeffs": 0.0, "const": 0.0}
+# Storage in the ERM. Every storage unit in an ERM region gets a credit variable
+# ``ERMStorage-p`` per snapshot, bounded by its discharge capacity and by the energy it holds
+# at the start of the snapshot:
+#
+#   credit <= p_max_pu * p_nom
+#   credit <= efficiency_dispatch * soc_start / elapsed_hours
+#
+# ``soc_start`` (the state of charge of the previous snapshot, after this snapshot's standing
+# loss) follows from PyPSA's energy balance of the snapshot,
+#
+#   eff_stand * soc[t-1] = soc[t] + eh * (p_dispatch / eff_dispatch - eff_store * p_store + spill - inflow),
+#
+# so it is right for cyclic, per-period and representative-period storage alike without
+# reading the previous snapshot again.
+CREDIT = "ERMStorage"  # not "StorageUnit-...": PyPSA maps StorageUnit-<attr> variables onto n.storage_units
 
 
-def shadow_storage_groups(n, sns, regions: dict) -> pd.DataFrame:
-    """
-    Shadow storage group of every storage unit in an ERM region.
-
-    Returns a frame indexed by unit with the columns ``group`` (label; a unit alone
-    keeps its own name) and ``regions`` (the ERM regions of its bus, joined by ``+``).
-    """
-    c = n.components["StorageUnit"]
-    static = c.static
-    empty = pd.DataFrame(columns=[GROUP, "regions"])
-    if static.empty or not regions:
-        return empty
-    membership = pd.DataFrame({r: static.bus.isin(buses) for r, buses in regions.items()}, index=static.index)
-    names = membership.index[membership.any(axis=1)]
-    if names.empty:
-        return empty
-    columns = membership.columns.to_numpy()
-    signature = pd.Series(["+".join(columns[row]) for row in membership.loc[names].to_numpy()], index=names)
-    activity = c.get_activity_mask(sns)[names].to_numpy()
-    active_key = pd.Series([np.packbits(col).tobytes().hex() for col in activity.T], index=names)
-    alone = pd.Series(False, index=names)
-    for attr in GROUP_TIME_VARYING:
-        dynamic = c.dynamic.get(attr)
-        if dynamic is not None and not dynamic.empty:
-            alone |= names.isin(dynamic.columns)
-    if "inflow" in static:
-        alone |= static.loc[names, "inflow"].astype(float).ne(0)
-    alone |= static.loc[names, "state_of_charge_initial"].astype(float).ne(0)
-    keys = static.loc[names, [a for a in GROUP_STATIC if a in static]].astype(str).agg("|".join, axis=1)
-    keys = signature + "|" + keys + "|" + active_key
-    keys[alone] = names[alone.to_numpy()]
-    sizes = keys.value_counts()
-    first = keys.drop_duplicates()
-    label = pd.Series(
-        [
-            name if sizes[key] == 1 else f"{signature[name]}|{static.at[name, 'carrier']}|{i}"
-            for i, (name, key) in enumerate(first.items())
-        ],
-        index=first.to_numpy(),
-    )
-    return pd.DataFrame({GROUP: keys.map(label), "regions": signature})
-
-
-def _representatives(groups: pd.DataFrame) -> pd.Series:
-    """First member of each group, indexed by group label."""
-    first = groups[GROUP].reset_index().drop_duplicates(GROUP).set_index(GROUP).iloc[:, 0]
-    first.index.name = GROUP
-    return first
-
-
-def _at_groups(da, representative: pd.Series) -> DataArray:
-    """``da`` (over ``name``) at each group's representative unit, over ``group``."""
-    out = da.sel(name=representative.to_numpy())
-    return out.rename(name=GROUP).assign_coords({GROUP: representative.index.to_numpy()})
-
-
-def add_shadow_storage(n, sns, groups: pd.DataFrame) -> None:
-    """Variables and constraints of the grouped shadow storage (see ``shadow_storage_groups``)."""
+def add_storage_credit(n, sns, units: pd.Index) -> None:
+    """ERM credit variables of the storage ``units`` and their two upper bounds (see above)."""
     m = n.model
-    if groups.empty or f"{SHADOW}-p_dispatch" in m.variables:
+    if units.empty or f"{CREDIT}-p" in m.variables or "StorageUnit-p_dispatch" not in m.variables:
+        return
+    units = units.intersection(m["StorageUnit-p_dispatch"].indexes["name"])
+    if units.empty:
         return
     c = n.components["StorageUnit"]
-    members = groups[GROUP]
-    representative = _representatives(groups)
-    labels = pd.Index(representative.index, name=GROUP)
+    sel = {"name": units.to_numpy()}
 
-    active = _at_groups(c.da.active.sel(snapshot=sns), representative)
-    coords = active.coords
-    dispatch = m.add_variables(coords=coords, name=f"{SHADOW}-p_dispatch", mask=active)
-    store = m.add_variables(coords=coords, name=f"{SHADOW}-p_store", mask=active)
-    soc = m.add_variables(coords=coords, name=f"{SHADOW}-state_of_charge", mask=active)
-
-    # capacity of each group: its members' extendable p_nom plus their fixed p_nom
-    capacity = m.add_variables(lower=0, coords=[labels], name=f"{SHADOW}-p_nom")
-    extendable = c.static.p_nom_extendable.reindex(members.index).astype(bool)
-    fixed = c.static.p_nom.reindex(members.index).where(~extendable, 0.0).groupby(members).sum()
-    lhs = 1 * capacity
-    ext = members.index[extendable.to_numpy()]
-    if not ext.empty:
-        owner = DataArray(members[ext].to_numpy(), coords={"name": ext}, dims="name", name=GROUP)
-        summed = (1 * m["StorageUnit-p_nom"].sel(name=ext)).groupby(owner).sum()
-        lhs = lhs - summed.reindex({GROUP: labels}, fill_value=_EMPTY_TERM)
-    rhs = DataArray(fixed.reindex(labels).fillna(0.0).to_numpy(), coords=[labels])
-    m.add_constraints(lhs, "=", rhs, name=f"{SHADOW}-p_nom-definition")
-
-    for attr, var in (("p_dispatch", dispatch), ("p_store", store), ("state_of_charge", soc)):
-        min_pu, max_pu = c.get_bounds_pu(attr=attr)
-        if "snapshot" in min_pu.dims:
-            min_pu, max_pu = min_pu.sel(snapshot=sns), max_pu.sel(snapshot=sns)
-        min_pu, max_pu = _at_groups(min_pu, representative), _at_groups(max_pu, representative)
-        m.add_constraints(var - min_pu * capacity, ">=", 0, name=f"{SHADOW}-{attr}-lower", mask=active)
-        m.add_constraints(var - max_pu * capacity, "<=", 0, name=f"{SHADOW}-{attr}-upper", mask=active)
-
-    _shadow_energy_balance(n, sns, representative, active, dispatch, store, soc)
-    n.erm_storage_groups = groups
-    logger.info(
-        f"ERM shadow storage: {len(members)} storage units in {len(labels)} groups "
-        f"({int((members.value_counts() == 1).sum())} of one unit).",
-    )
-
-
-def _shadow_energy_balance(n, sns, representative, active, dispatch, store, soc) -> None:
-    """Energy balance of the shadow storage; mirrors PyPSA's StorageUnit balance without spill."""
-    m = n.model
-    c = n.components["StorageUnit"]
-    window = n.optimize._window.subset(sns)
-    eh = window.snapshot_weightings("stores")
-
-    def at(attr):
-        da = c.da[attr]
+    def at(da):
         if "snapshot" in da.dims:
             da = da.sel(snapshot=sns)
-        return _at_groups(da, representative)
+        return da.sel(sel)
 
-    eff_stand = (1 - at("standing_loss")) ** eh
-    eff_dispatch = at("efficiency_dispatch")
-    eff_store = at("efficiency_store")
-    # only units alone have inflow or an initial state of charge, so the representative's is the group's
-    rhs = -at("inflow") * eh
-    lhs = [(-1, soc), (-1 / eff_dispatch * eh, dispatch), (eff_store * eh, store)]
-    name = f"{SHADOW}-energy_balance"
+    active = at(c.da.active)
+    eh = n.optimize._window.subset(sns).snapshot_weightings("stores")
 
-    # representative periods: cycle within each period, like the real storage balance
-    previous_in_period = previous_in_block(n, soc, sns)
-    if previous_in_period is not None:
-        lhs += [(eff_stand, previous_in_period)]
-        m.add_constraints(m.linexpr(*lhs), "=", rhs, name=name, mask=active)
-        return
+    # discharge capacity: a bound for fixed units, a constraint for extendable ones
+    _, max_pu = c.get_bounds_pu(attr="p_dispatch")
+    max_pu = at(max_pu).broadcast_like(active)
+    extendable = c.static.p_nom_extendable.reindex(units).astype(bool)
+    is_ext = DataArray(extendable.to_numpy(), coords=sel, dims="name")
+    p_nom = DataArray(c.static.p_nom.reindex(units).to_numpy(dtype=float), coords=sel, dims="name")
+    upper = (max_pu * p_nom).where(~is_ext, np.inf).transpose(*active.dims)
+    credit = m.add_variables(lower=0, upper=upper, coords=active.coords, name=f"{CREDIT}-p", mask=active)
 
-    dim = "snapshot"
-    # mask `include_previous_soc` excludes the first snapshot for non-cyclic assets
-    noncyclic_b = ~at("cyclic_state_of_charge")
-    include_previous_soc = (active.cumsum(dim) != 1).where(noncyclic_b, True)
-    previous_soc = soc.where(active).ffill(dim).roll(snapshot=1).ffill(dim)
-    soc_init = at("state_of_charge_initial")
+    ext = units[extendable.to_numpy()]
+    if not ext.empty:
+        lhs = credit.sel(name=ext) - m["StorageUnit-p_nom"].sel(name=ext) * max_pu.sel(name=ext)
+        m.add_constraints(lhs, "<=", 0, name=f"{CREDIT}-p-upper-capacity", mask=active.sel(name=ext))
 
-    if n._multi_invest:
-        # per-period cycling / initial-value reset, exactly as pypsa v1 does it
-        per_period = at("cyclic_state_of_charge_per_period") | at("state_of_charge_initial_per_period")
-        previous_soc_pp = window.roll_within_periods(soc)
-        within_period = ~window.period_start_mask()
-        include_previous_soc_pp = active & (within_period | at("cyclic_state_of_charge_per_period"))
-        # the per-period inclusion is carried by the `include_previous_soc` coefficient (not
-        # by masking `previous_soc_pp` to NaN, which v1 reads as an absent term and would
-        # drop the period-start energy-balance row)
-        previous_soc = previous_soc.where(~per_period, previous_soc_pp)
-        include_previous_soc = include_previous_soc_pp.where(per_period, include_previous_soc)
-
-    lhs += [(eff_stand * include_previous_soc, previous_soc)]
-    rhs = rhs.where(include_previous_soc, rhs - soc_init)
-    m.add_constraints(m.linexpr(*lhs), "=", rhs, name=name, mask=active)
+    # energy on hand: credit * eh / eff_dispatch <= soc_start, written out from the energy balance
+    eff_dispatch = at(c.da.efficiency_dispatch)
+    eff_store = at(c.da.efficiency_store)
+    lhs = m.linexpr(
+        (1, credit),
+        (-eff_dispatch / eh, m["StorageUnit-state_of_charge"].sel(sel)),
+        (-1, m["StorageUnit-p_dispatch"].sel(sel)),
+        (eff_dispatch * eff_store, m["StorageUnit-p_store"].sel(sel)),
+    )
+    if "StorageUnit-spill" in m.variables:
+        # spill is masked for units without inflow; fill those absent slots with 0
+        lhs = lhs - (eff_dispatch * m["StorageUnit-spill"].sel(sel)).fillna(0)
+    rhs = -eff_dispatch * at(c.da.inflow)
+    m.add_constraints(lhs, "<=", rhs, name=f"{CREDIT}-p-upper-energy", mask=active)
+    logger.info(f"ERM storage credit: {len(units)} storage units ({len(ext)} extendable).")
 
 
 def _get_regional_demand(n, region_buses):
@@ -354,8 +241,10 @@ def define_erm_regional_constraints(
     region do not enter. Because the imports are the same flows as in the energy
     balance, this is equivalent to holding ``erm * demand`` of headroom in the region.
 
-    Generators count with ``p_nom * p_max_pu``; storage counts with the dispatch minus
-    charge of its shadow storage group (``ShadowStorage-*``, see ``shadow_storage_groups``). Activity masks drop assets that are not built or retired.
+    Generators count with ``p_nom * p_max_pu``; storage counts with its credit
+    ``ERMStorage-p``, at most ``p_max_pu * p_nom`` and at most
+    ``efficiency_dispatch * soc / elapsed_hours`` with the state of charge at the start of
+    the snapshot (see ``add_storage_credit``). Activity masks drop assets that are not built or retired.
     Emitting generators get no credit in planning horizons whose national CO2 limit
     is zero, since they cannot dispatch there and are not firm capacity.
 
@@ -428,20 +317,15 @@ def define_erm_regional_constraints(
         expr = expr.where(DataArray(_gen_credit_activity(ext_gens)))
         exprs.append(expr.sum("name"))
 
-    # Storage: shadow dispatch minus shadow charge of the shadow storage groups in the region
-    groups = getattr(n, "erm_storage_groups", None)
-    if groups is not None and not groups.empty and f"{SHADOW}-p_dispatch" in m.variables:
-        inside = groups["regions"].str.split("+").map(lambda regions: region_name in regions)
-        representative = _representatives(groups[inside.to_numpy()])
-        if not representative.empty:
-            sign = DataArray(
-                n.storage_units.sign.loc[representative.to_numpy()].to_numpy(),
-                coords={GROUP: representative.index.to_numpy()},
-                dims=GROUP,
-            )
-            for attr, s in [("p_dispatch", 1), ("p_store", -1)]:
-                var = m[f"{SHADOW}-{attr}"].sel({GROUP: representative.index.to_numpy()})
-                exprs.append((s * sign * var).sum(GROUP))
+    # Storage: its ERM credit, bounded by discharge capacity and stored energy (see add_storage_credit)
+    if f"{CREDIT}-p" in m.variables:
+        credit = m[f"{CREDIT}-p"]
+        names = credit.indexes["name"]
+        inside = names[n.storage_units.bus.reindex(names).isin(buses).to_numpy()]
+        if not inside.empty:
+            sign = n.storage_units.sign.loc[inside].to_numpy()
+            sign = DataArray(sign, coords={"name": inside.to_numpy()}, dims="name")
+            exprs.append((credit.sel(name=inside) * sign).sum("name"))
 
     # Actual flows across the region boundary
     if not n.lines.empty:
@@ -567,9 +451,9 @@ def add_ERM_constraints(n, snapshots, config=None, snakemake=None, regional_erm_
         if not region_buses.empty:
             regions[region_name] = (erm_value, region_buses)
 
-    # one shadow storage per group of interchangeable storage units (see shadow_storage_groups)
-    groups = shadow_storage_groups(n, snapshots, {r: buses.index for r, (_, buses) in regions.items()})
-    add_shadow_storage(n, snapshots, groups)
+    # one ERM credit per storage unit in any ERM region (see add_storage_credit)
+    erm_buses = set().union(*(buses.index for _, buses in regions.values()))
+    add_storage_credit(n, snapshots, n.storage_units.index[n.storage_units.bus.isin(erm_buses)])
 
     for region_name, (erm_value, region_buses) in regions.items():
         level = erm_value.round(4).to_dict() if isinstance(erm_value, pd.Series) else erm_value
