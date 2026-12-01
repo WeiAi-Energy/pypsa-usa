@@ -76,6 +76,7 @@ from opts.sector import (
     add_water_heater_tank_constraints,
 )
 from opts.sssc import add_period_sssc_constraints, store_period_sssc_capacity
+from opts.state_rec import STATE_REC_META_KEY, store_state_rec_results
 from opts.transmission import (
     add_period_transmission_limits,
     mark_staged_transmission,
@@ -818,6 +819,7 @@ def solve_network(n, config, solving, opts="", **kwargs):
             run_optimize(n, rolling_horizon, skip_iterations, cf_solving, **kwargs)
             if "ERM" in opts:
                 store_ERM_duals(n, kwargs.get("snapshots"))
+            store_state_rec_results(n)
             store_period_transmission_capacity(n, n.investment_periods)
             store_period_sssc_capacity(n, n.investment_periods)
             store_line_upgrades(n)
@@ -852,6 +854,7 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 # n.model is replaced by the next horizon's, so store this horizon's duals now
                 if "ERM" in opts:
                     store_ERM_duals(n, sns_horizon)
+                store_state_rec_results(n)
                 if cf_solving.get("track_iterations", False):
                     tag_iteration_columns(n, planning_horizon)
                 adjustment = objective_to_cost_table(
@@ -940,14 +943,17 @@ if __name__ == "__main__":
         log_fn=snakemake.log.solver,
     )
 
-    n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)))
+    # results the solve wrote to n.meta survive replacing it by the run's config
+    solve_meta = {key: n.meta[key] for key in (MYOPIC_META_KEY, STATE_REC_META_KEY) if key in n.meta}
+    n.meta = dict(snakemake.config, **dict(wildcards=dict(snakemake.wildcards)), **solve_meta)
     if representative_meta:
         n.meta[REPRESENTATIVE_PERIODS_META_KEY] = representative_meta
     log_network_schema(n, stage="exit", baseline=schema_entry)
     n.export_to_netcdf(snakemake.output[0])
     with open(snakemake.output.config, "w") as file:
         yaml.dump(
-            n.meta,
+            # the REC tables are results, not configuration
+            {key: value for key, value in n.meta.items() if key != STATE_REC_META_KEY},
             file,
             default_flow_style=False,
             allow_unicode=True,

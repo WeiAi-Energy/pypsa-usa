@@ -12,11 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _helpers import get_multiindex_snapshots
 from opts.state_rec import (
     INPUT_KEYS,
+    STATE_REC_META_KEY,
     RecInputs,
     add_state_rec_constraints,
     read_rec_inputs,
     rec_links,
     requirement_shares,
+    state_rec_results,
+    store_state_rec_results,
     unbundled_limit,
 )
 
@@ -209,6 +212,67 @@ def test_unbundled_limit_caps_unbundled_imports():
 
     assert energy["wind"] == pytest.approx(20)
     assert energy["solar"] == pytest.approx(180)
+
+
+def test_rec_trades_and_prices_are_stored_and_survive_netcdf(tmp_path):
+    """With oosfrac 0.25, 50 MWh of BB wind credits go to AA and 150 MWh of AA solar stay home.
+
+    The marginal credit is home solar displacing gas, so AA's REC price is 80 - 10 = 70 $/MWh.
+    """
+    n = _two_state_network()
+    _solve(n, _inputs({"AA": 0.5}, rectable={"AA": {"BB": 1}}, oosfrac=pd.Series({"AA": 0.25})))
+    store_state_rec_results(n)
+
+    path = tmp_path / "solved.nc"
+    n.export_to_netcdf(path)
+    trades, prices = state_rec_results(pypsa.Network(path))
+
+    used = trades[trades.category == "rps"].set_index(["carrier", "seller", "buyer", "kind"]).mwh
+    assert used.to_dict() == pytest.approx(
+        {
+            ("onwind", "BB", "AA", "unbundled"): 50,
+            ("solar", "AA", "AA", "home"): 150,
+        }
+    )
+    assert (trades.period == 2030).all()
+    price = prices.set_index(["category", "state"]).price
+    assert price[("rps", "AA")] == pytest.approx(70)
+
+
+def test_myopic_horizons_keep_earlier_rec_results():
+    """Storing a later horizon keeps the earlier one; prices are divided by the period weight."""
+    n = pypsa.Network()
+    n.snapshots = get_multiindex_snapshots(
+        sns_config={"start": "2030-01-01 00:00", "end": "2030-01-01 03:00", "inclusive": "both"},
+        invest_periods=[2030, 2040],
+    )
+    n.set_investment_periods(periods=[2030, 2040])
+    n.investment_period_weightings.loc[2040, "objective"] = 7.0
+    reference = _two_state_network()
+    for c in ("Bus", "Carrier", "Line", "Load", "Generator"):
+        static = reference.components[c].static
+        n.add(c, static.index, **static.drop(columns=static.columns.difference(n.components[c].static.columns)))
+    n.buses["reeds_state"] = reference.buses.reeds_state
+
+    idx = pd.MultiIndex.from_tuples([(2030, "AA"), (2040, "AA")], names=["planning_horizon", "region"])
+    rps = pd.Series([0.5, 0.75], index=idx)
+    inputs = RecInputs(rps=rps, ces=_fractions({}, {})[1], oosfrac=pd.Series({"AA": 0.25}))
+    inputs.rectable = pd.DataFrame({"AA": {"BB": 1}}).T
+    for period in (2030, 2040):
+        n.optimize(
+            n.snapshots[n.snapshots.get_level_values(0) == period],
+            solver_name="highs",
+            multi_investment_periods=True,
+            extra_functionality=lambda n, _: add_state_rec_constraints(n, inputs),
+        )
+        store_state_rec_results(n)
+
+    trades, prices = state_rec_results(n)
+    home = trades[(trades.category == "rps") & (trades.kind == "home")].set_index("period").mwh
+    assert home.to_dict() == pytest.approx({2030: 150, 2040: 225})
+    rps_price = prices[prices.category == "rps"].set_index("period").price
+    assert rps_price.to_dict() == pytest.approx({2030: 70, 2040: 70})
+    assert set(n.meta[STATE_REC_META_KEY]) == {"trades", "prices"}
 
 
 def test_bundled_credits_need_an_interface():

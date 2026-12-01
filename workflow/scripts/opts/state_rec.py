@@ -420,3 +420,92 @@ def add_state_rec_constraints(n: pypsa.Network, inputs: RecInputs, distribution_
                 f"{len(lc)} credit links ({(lc.kind == 'home').sum()} home, "
                 f"{(lc.kind == 'unbundled').sum()} unbundled, {(lc.kind == 'bundled').sum()} bundled).",
             )
+
+
+#: ``n.meta`` key of the solved REC use and REC prices (see :func:`store_state_rec_results`)
+STATE_REC_META_KEY = "state_rec"
+
+#: REC use below this many MWh per credit link is not stored
+MIN_STORED_MWH = 1.0
+
+TRADE_COLUMNS = ["category", "period", "carrier", "seller", "buyer", "kind", "mwh"]
+PRICE_COLUMNS = ["category", "period", "state", "price"]
+
+_REC_VARIABLE = re.compile(r"StateREC-(?P<category>\w+)-(?P<period>\d+)")
+_REC_REQUIREMENT = re.compile(r"GlobalConstraint-(?P<state>\w+)_(?P<period>\d+)_(?P<category>rps|ces)_limit")
+
+
+def _solved_rec_tables(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The REC use and REC prices of the last solve in ``n.model`` (columns as stored)."""
+    m = n.model
+    trades = []
+    for name in m.variables:
+        match = _REC_VARIABLE.fullmatch(name)
+        if match is None:
+            continue
+        mwh = m.variables[name].solution.to_pandas()
+        mwh = mwh[mwh >= MIN_STORED_MWH]
+        parts = mwh.index.str.split("|", expand=True).to_frame(index=False)
+        parts.columns = ["carrier", "seller", "buyer", "kind"]
+        trades.append(
+            parts.assign(category=match["category"], period=int(match["period"]), mwh=mwh.to_numpy()),
+        )
+
+    prices = []
+    weights = n.investment_period_weightings.objective
+    for name in m.constraints:
+        match = _REC_REQUIREMENT.fullmatch(name)
+        if match is None:
+            continue
+        period = int(match["period"])
+        dual = m.constraints[name].dual
+        dual = float(dual.item()) if dual is not None else np.nan
+        # like marginal_price: per MWh of the period's annual energy, not discounted
+        weight = float(weights.get(period, 1.0)) if n._multi_invest else 1.0
+        prices.append((match["category"], period, match["state"], dual / weight))
+
+    trades = pd.concat(trades, ignore_index=True) if trades else pd.DataFrame(columns=TRADE_COLUMNS)
+    return trades[TRADE_COLUMNS], pd.DataFrame(prices, columns=PRICE_COLUMNS)
+
+
+def store_state_rec_results(n: pypsa.Network) -> None:
+    """
+    Store the REC use and REC prices of the last solve in ``n.meta[STATE_REC_META_KEY]``.
+
+    ``trades`` has one row per credit link used for at least ``MIN_STORED_MWH``: the MWh of
+    credits of ``carrier`` generated in ``seller`` and counted toward ``buyer``'s requirement,
+    with ``kind`` home, unbundled or bundled. ``prices`` has each state's REC price in $/MWh,
+    the dual of its requirement divided by the investment period's objective weight, so it is
+    comparable with ``marginal_price``. Rows of the periods just solved replace stored rows of
+    the same periods, so a myopic solve keeps every horizon. Without state REC constraints in
+    the model nothing is stored.
+    """
+    trades, prices = _solved_rec_tables(n)
+    if trades.empty and prices.empty:
+        return
+    solved = set(trades.period) | set(prices.period)
+    old_trades, old_prices = state_rec_results(n)
+    trades = pd.concat([old_trades[~old_trades.period.isin(solved)], trades], ignore_index=True)
+    prices = pd.concat([old_prices[~old_prices.period.isin(solved)], prices], ignore_index=True)
+    # JSON-serialisable, as n.meta is exported as a JSON attribute
+    n.meta[STATE_REC_META_KEY] = {
+        "trades": trades.to_dict(orient="split", index=False),
+        "prices": prices.to_dict(orient="split", index=False),
+    }
+    for period in sorted(solved):
+        t = trades[(trades.period == period) & (trades.seller != trades.buyer)]
+        logger.info(
+            f"State REC {period}: {t.mwh.sum() / 1e6:.2f} TWh traded between states "
+            f"({len(t)} links), stored in n.meta['{STATE_REC_META_KEY}'].",
+        )
+
+
+def state_rec_results(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The REC use and REC prices stored by :func:`store_state_rec_results` (empty if none)."""
+    stored = n.meta.get(STATE_REC_META_KEY) or {}
+    tables = []
+    for key, columns in (("trades", TRADE_COLUMNS), ("prices", PRICE_COLUMNS)):
+        table = stored.get(key)
+        df = pd.DataFrame(table["data"], columns=table["columns"]) if table else pd.DataFrame(columns=columns)
+        tables.append(df.astype({"period": int}))
+    return tables[0], tables[1]
