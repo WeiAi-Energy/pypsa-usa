@@ -1,4 +1,4 @@
-"""Clustering keeps the generators' averaged build_year (cluster_network.clustering_for_n_clusters)."""
+"""Clustering keeps the averaged build_year of generators and storage units (cluster_network.clustering_for_n_clusters)."""
 
 import os
 import sys
@@ -43,3 +43,32 @@ def test_clustering_rounds_the_averaged_build_year(base_network):
         aggregation_strategies={"generators": {"build_year": "capacity_weighted_average"}},
     ).n
     assert clustered.generators.at["X gas", "build_year"] == round((1950 + 2 * 1961) / 3)
+
+
+@pytest.mark.fast
+def test_clustering_keeps_the_vintage_and_lifetime_of_storage(base_network):
+    """Storage units take their capacity-weighted build_year and lifetime, not pypsa's 0 and inf."""
+    n = base_network
+    n.add(
+        "StorageUnit",
+        ["bess2", "bess3"],
+        bus=["z2", "z3"],
+        carrier="battery",
+        p_nom=[100.0, 300.0],
+        max_hours=4,
+        build_year=[2022, 2026],
+        lifetime=20,
+    )
+
+    storage = clustering_for_n_clusters(
+        n,
+        2,
+        custom_busmap=pd.Series({"z1": "z1", "z2": "X", "z3": "X"}),
+        aggregate_carriers=[],
+    ).n.storage_units
+
+    assert storage.at["X battery", "build_year"] == round(0.25 * 2022 + 0.75 * 2026)
+    assert storage.at["X battery", "lifetime"] == pytest.approx(20)
+    assert storage.at["z1 battery", "build_year"] == 2030
+    assert "build_year_float" not in storage
+    assert "build_year_float" not in n.storage_units

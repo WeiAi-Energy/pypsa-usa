@@ -292,6 +292,13 @@ def clustering_for_n_clusters(
     # capital_cost / length. A user strategy for the column still wins.
     line_strategies = {**LINE_CAPEX_STRATEGIES, **aggregation_strategies.get("lines", dict())}
     one_port_strategies = aggregation_strategies.get("one_ports", dict())
+    # existing storage keeps its vintage and lifetime (pypsa's defaults set them to 0 and inf)
+    storage_strategies = {
+        "build_year": "capacity_weighted_average",
+        "lifetime": "capacity_weighted_average",
+        **one_port_strategies.get("StorageUnit", {}),
+    }
+    one_port_strategies = {**one_port_strategies, "StorageUnit": storage_strategies}
     generator_strategies = generator_aggregation_strategies(aggregation_strategies)
     bus_strategies = {
         "Pd": "sum",
@@ -302,10 +309,11 @@ def clustering_for_n_clusters(
     }
     # pypsa stores an averaged build_year as int, truncating (a cluster of 2030 units
     # averages to 2029.9999999999998 and becomes 2029): cluster a float copy and round it
-    year_strategy = generator_strategies.get("build_year")
-    if year_strategy is not None:
-        n.generators["build_year_float"] = n.generators.build_year.astype(float)
-        generator_strategies["build_year_float"] = year_strategy
+    rounded = {"generators": generator_strategies, "storage_units": storage_strategies}
+    rounded = {c: strategies for c, strategies in rounded.items() if "build_year" in strategies}
+    for c, strategies in rounded.items():
+        getattr(n, c)["build_year_float"] = getattr(n, c).build_year.astype(float)
+        strategies["build_year_float"] = strategies["build_year"]
     clustering = get_clustering_from_busmap(
         n,
         busmap,
@@ -319,9 +327,9 @@ def clustering_for_n_clusters(
         one_port_strategies=one_port_strategies,
         scale_link_capital_costs=False,
     )
-    if year_strategy is not None:
-        n.generators.drop(columns="build_year_float", inplace=True)
-        clustered = clustering.n.generators
+    for c in rounded:
+        getattr(n, c).drop(columns="build_year_float", inplace=True)
+        clustered = getattr(clustering.n, c)
         clustered["build_year"] = clustered.pop("build_year_float").round().astype(int)
 
     return clustering
