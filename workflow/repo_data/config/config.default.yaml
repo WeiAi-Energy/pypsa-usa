@@ -623,7 +623,9 @@ solving:
       threads: 16
       method: 2                            # 2 = barrier
       crossover: 0                         # 0 = barrier-only solution (no crossover)
-      BarConvTol: 3.e-6
+      BarConvTol: 1.e-5
+      OptimalityTol: 1.e-4
+      FeasibilityTol: 1.e-3
       ScaleFlag: 1
       Seed: 123
       AggFill: 0
