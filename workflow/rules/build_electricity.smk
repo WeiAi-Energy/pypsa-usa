@@ -1149,10 +1149,12 @@ rule add_electricity:
         powerplants="resources/powerplants/powerplants.csv",
         cap_existing_psh="repo_data/psh/cap_existing_psh.csv",
         existing_psh_counties="repo_data/psh/existing_psh_reeds_county.csv",
-        # keyed by base-grid bus id, so it follows the selected grid (the HIFLD
-        # build re-keys BE's plants onto HIFLD buses by coordinate)
-        plants_breakthrough=base_grid_file("plant"),
+        # hydro: the EIA fleet takes the hourly profiles of the Breakthrough units,
+        # located at their original base-grid substations whatever the grid
         hydro_breakthrough=DATA + "breakthrough_network/base_grid/hydro.csv",
+        hydro_breakthrough_plant=DATA + "breakthrough_network/base_grid/plant.csv",
+        hydro_breakthrough_bus2sub=DATA + "breakthrough_network/base_grid/bus2sub.csv",
+        hydro_breakthrough_sub=DATA + "breakthrough_network/base_grid/sub.csv",
         bus2sub=SHARED_BUSMAPS + "{interconnect}/bus2sub.csv",
         busmap_s=BUSMAPS + "{interconnect}/busmap_s{simpl}.csv",
         reg_cap_cost_diff=(

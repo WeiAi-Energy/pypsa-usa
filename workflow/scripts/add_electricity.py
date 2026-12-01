@@ -2004,92 +2004,165 @@ def clean_bus_data(n: pypsa.Network):
     n.buses = n.buses.drop(columns=[col for col in col_list if col in n.buses])
 
 
-def attach_breakthrough_renewable_plants(
-    n,
-    fn_plants,
-    bus2sub_fn,
-    busmap_s_fn,
-    profile_fns,
-    renewable_carriers,
-):
-    add_missing_carriers(n, renewable_carriers)
+#: BE hydro units this close to an EIA pumped-storage plant (and closer to it than to any
+#: conventional hydro plant) are pumped storage, which BE lists as hydro with a generic profile
+HYDRO_PS_SITE_KM = 5.0
+#: a BE hydro unit lends its profile to the nearest EIA hydro plant within this distance
+#: (BE units sit a median 1.8 km, 90 % within 4.7 km, from the nearest EIA hydro plant)
+HYDRO_MATCH_KM = 10.0
+#: an EIA hydro plant without a BE unit in reach takes the mean shape of this many nearest units
+HYDRO_FALLBACK_UNITS = 5
+EARTH_RADIUS_KM = 6371.0
 
-    plants = pd.read_csv(fn_plants, dtype={"bus_id": str}, index_col=0)
-    plants = plants.replace(["wind_offshore"], ["offwind"])
 
-    # The network at this stage is substation-level (post aggregate_to_substations
-    # and cluster_simpl), while the breakthrough base-grid files reference RAW
-    # base-network bus_ids. Remap every plant through the busmap chain
-    # (raw bus_id -> sub_id -> cluster bus) before matching against n.buses,
-    # patterned after aggregate_egs. Raw ids belonging to other interconnects are
-    # absent from bus2sub and drop out naturally, which also removes accidental
-    # attachments where a foreign raw id collides with a local substation id.
-    # All ids are compared as plain integer-strings ("35827", never "35827.0").
-    bus2sub = pd.read_csv(bus2sub_fn, dtype=str)
-    raw_to_sub = bus2sub.assign(
-        sub_id=bus2sub["sub_id"].str.replace(r"\.0$", "", regex=True),
-    ).set_index("Bus")["sub_id"]
-    busmap_s = pd.read_csv(busmap_s_fn, dtype=str)
-    sub_to_cluster = busmap_s.assign(
-        sub_id=busmap_s["sub_id"].str.replace(r"\.0$", "", regex=True),
-        cluster_bus=busmap_s["cluster_bus"].str.replace(r"\.0$", "", regex=True),
-    ).set_index("sub_id")["cluster_bus"]
-    n_plants_raw = len(plants)
-    plants["bus_id"] = plants["bus_id"].map(raw_to_sub).map(sub_to_cluster)
-    plants = plants.dropna(subset=["bus_id"]).query("bus_id in @n.buses.index")
-    logger.info(
-        f"Remapped breakthrough plants through bus2sub/busmap_s: kept {len(plants)} of {n_plants_raw} plants on this network.",
-    )
+def _nearest_km(sites: pd.DataFrame, points: pd.DataFrame, k: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    """Great-circle distance (km) and position in ``sites`` of the ``k`` nearest sites to each point."""
+    tree = BallTree(np.radians(sites[["lat", "lon"]].to_numpy()), metric="haversine")
+    dist, pos = tree.query(np.radians(points[["lat", "lon"]].to_numpy()), k=k)
+    return dist * EARTH_RADIUS_KM, pos
 
-    for tech in renewable_carriers:
-        assert tech == "hydro"
-        tech_plants = plants.query("type == @tech")
-        tech_plants.index = tech_plants.index.astype(str)
-        logger.info(f"Adding {len(tech_plants)} {tech} generators to the network.")
 
-        p_nom_be = pd.read_csv(profile_fns[tech], index_col=0)
+def hydro_profile_shapes(
+    hydro_plants: pd.DataFrame,
+    be_units: pd.DataFrame,
+    be_profiles: pd.DataFrame,
+    ps_plants: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """
+    Hourly availability (p.u.) of each EIA conventional hydro plant from the Breakthrough profiles.
 
-        intersection = set(p_nom_be.columns).intersection(
-            tech_plants.index,
-        )  # filters by plants ID for the plants of type tech
-        p_nom_be = p_nom_be[list(intersection)]
+    Breakthrough Energy (BE) supplies an hourly output profile per hydro unit; EIA-860 supplies
+    the fleet. BE units at pumped-storage sites (within ``HYDRO_PS_SITE_KM`` of a plant of
+    ``ps_plants`` and closer to it than to any of ``hydro_plants``) are dropped. Every other unit
+    lends its shape (output / ``Pmax``, clipped to [0, 1]) to the nearest hydro plant within
+    ``HYDRO_MATCH_KM``; a plant takes the ``Pmax``-weighted mean shape of its units, or, with
+    none, that of the ``HYDRO_FALLBACK_UNITS`` nearest units.
 
-        p_nom_be.columns = p_nom_be.columns.astype(str)
-
-        if (tech_plants.Pmax == 0).any():
-            # p_nom is the maximum of {Pmax, dispatch}
-            p_nom = pd.concat([p_nom_be.max(axis=0), tech_plants["Pmax"]], axis=1).max(
-                axis=1,
+    ``hydro_plants`` and ``ps_plants`` are indexed by EIA plant id with ``lat``, ``lon``;
+    ``be_units`` by BE plant id with ``lat``, ``lon``, ``Pmax``; ``be_profiles`` has one MW column
+    per BE unit. Returns the shapes (one column per hydro plant) and the plants that fell back.
+    """
+    be_units = be_units[be_units.index.isin(be_profiles.columns)].dropna(subset=["lat", "lon"])
+    if not ps_plants.empty:
+        d_ps, _ = _nearest_km(ps_plants, be_units)
+        d_hy, _ = _nearest_km(hydro_plants, be_units)
+        at_ps_site = (d_ps[:, 0] < HYDRO_PS_SITE_KM) & (d_ps[:, 0] < d_hy[:, 0])
+        if at_ps_site.any():
+            logger.info(
+                f"Hydro profiles: dropping {at_ps_site.sum()} Breakthrough units "
+                f"({be_units.Pmax[at_ps_site].sum() / 1e3:.1f} GW) at pumped-storage sites.",
             )
-            # concat's outer join sorts the union index; realign to the plant
-            # order n.add receives as names (pypsa >=1.0 rejects mismatches)
-            p_nom = p_nom.reindex(tech_plants.index)
-            p_max_pu = (p_nom_be[p_nom.index] / p_nom).astype(float).fillna(0)  # some values remain 0
-        else:
-            p_nom = tech_plants.Pmax
-            p_max_pu = p_nom_be[tech_plants.index] / p_nom
+        be_units = be_units[~at_ps_site]
 
-        # The Breakthrough profile is the leap year 2016 on its real calendar.
-        # It goes onto the model calendar as every weather-driven input does:
-        # 29 February takes the 1 March label and 31 December is not used.
-        p_max_pu = lay_on_model_calendar(p_max_pu)
-        p_max_pu = broadcast_investment_horizons_index(n, p_max_pu)
+    output = be_profiles[be_units.index]
+    rating = be_units.Pmax.where(be_units.Pmax > 0, output.max())
+    shapes = (output / rating).clip(0.0, 1.0).fillna(0.0)
+    weights = rating.where(rating > 0, 0.0)
 
-        n.add(
-            "Generator",
-            tech_plants.index,
-            bus=tech_plants.bus_id,
-            p_nom_min=p_nom,
-            p_nom=p_nom,
-            marginal_cost=0,
-            p_max_pu=p_max_pu,  # timeseries of max power output pu
-            p_nom_extendable=False,
-            carrier=tech,
-            weight=1.0,
-            build_year=n.investment_periods[0],
-            lifetime=np.inf,
-        )
-    return n
+    d_plant, pos = _nearest_km(hydro_plants, be_units)
+    owner = pd.Series(hydro_plants.index[pos[:, 0]], index=be_units.index)[d_plant[:, 0] < HYDRO_MATCH_KM]
+    matched = shapes[owner.index].mul(weights[owner.index]).T.groupby(owner).sum().T
+    matched = matched.div(weights[owner.index].groupby(owner).sum().replace(0, np.nan)).fillna(0.0)
+
+    missing = hydro_plants.index.difference(matched.columns)
+    fallback = {}
+    if len(missing):
+        k = min(HYDRO_FALLBACK_UNITS, len(be_units))
+        _, near = _nearest_km(be_units, hydro_plants.loc[missing], k=k)
+        for plant, units in zip(missing, near):
+            ids = be_units.index[units]
+            w = weights[ids]
+            fallback[plant] = shapes[ids].mul(w).sum(axis=1) / w.sum() if w.sum() > 0 else shapes[ids].mean(axis=1)
+    shapes = pd.concat([matched, pd.DataFrame(fallback, index=shapes.index)], axis=1)
+    return shapes[hydro_plants.index], pd.Series(missing, dtype=hydro_plants.index.dtype)
+
+
+def attach_hydro(
+    n: pypsa.Network,
+    plants: pd.DataFrame,
+    hydro_sites: pd.DataFrame,
+    be_plant_fn: str,
+    be_bus2sub_fn: str,
+    be_sub_fn: str,
+    be_profile_fn: str,
+) -> None:
+    """
+    Attach the existing conventional hydro fleet: EIA-860 units, Breakthrough profiles.
+
+    The fleet is the EIA prime mover ``HY`` units of ``plants`` (already filtered by status,
+    retirement and region, and matched to buses), one generator per plant and bus with the
+    capacity-weighted build year of its units. Pumped storage (``PS``) is a StorageUnit
+    (:func:`attach_phs_storage`), so it is not counted here as well. The hourly availability
+    comes from the Breakthrough hydro profiles (:func:`hydro_profile_shapes`); ``hydro_sites``
+    holds every EIA ``HY`` and ``PS`` unit before the regional filter, so units across the
+    footprint's border still mark pumped-storage sites. The Breakthrough unit locations are
+    those of their original base-grid substations.
+    """
+    units = plants.query("prime_mover_code == 'HY' and bus_assignment in @n.buses.index").dropna(subset=["p_nom"])
+    units = units[units.p_nom > 0]
+    if units.empty:
+        logger.info("No conventional hydro units on this network.")
+        return
+    add_missing_carriers(n, ["hydro"])
+
+    fleet = (
+        units.assign(weighted_year=units.build_year * units.p_nom)
+        .groupby(["plant_id_eia", "bus_assignment"])
+        .agg(p_nom=("p_nom", "sum"), weighted_year=("weighted_year", "sum"))
+        .reset_index()
+    )
+    fleet["build_year"] = (fleet.weighted_year / fleet.p_nom).round().astype(int)
+    fleet.index = "hydro " + fleet.plant_id_eia.astype(str) + " " + fleet.bus_assignment.astype(str)
+
+    def site_coords(code: str) -> pd.DataFrame:
+        s = hydro_sites[hydro_sites.prime_mover_code == code]
+        return s.groupby("plant_id_eia")[["latitude", "longitude"]].first().set_axis(["lat", "lon"], axis=1).dropna()
+
+    be = pd.read_csv(be_plant_fn, index_col=0)
+    be = be[be.type == "hydro"]
+    sub_of_bus = pd.read_csv(be_bus2sub_fn, index_col=0).sub_id
+    sub = pd.read_csv(be_sub_fn, index_col=0)
+    be_units = pd.DataFrame(
+        {"lat": be.bus_id.map(sub_of_bus).map(sub.lat), "lon": be.bus_id.map(sub_of_bus).map(sub.lon), "Pmax": be.Pmax},
+    )
+    be_profiles = pd.read_csv(be_profile_fn, index_col=0, parse_dates=True)
+    be_profiles.columns = be_profiles.columns.astype(be_units.index.dtype)
+
+    hydro_plants = site_coords("HY").reindex(fleet.plant_id_eia.unique())
+    no_coords = hydro_plants.index[hydro_plants.lat.isna()]
+    if len(no_coords):
+        logger.warning(f"Dropping {len(no_coords)} hydro plants without coordinates.")
+        fleet = fleet[~fleet.plant_id_eia.isin(no_coords)]
+        hydro_plants = hydro_plants.dropna()
+    shapes, fallback = hydro_profile_shapes(hydro_plants, be_units, be_profiles, site_coords("PS"))
+
+    p_max_pu = shapes[fleet.plant_id_eia].set_axis(fleet.index, axis=1)
+    # The Breakthrough profile is the leap year 2016 on its real calendar.
+    # It goes onto the model calendar as every weather-driven input does:
+    # 29 February takes the 1 March label and 31 December is not used.
+    p_max_pu = broadcast_investment_horizons_index(n, lay_on_model_calendar(p_max_pu))
+
+    n.add(
+        "Generator",
+        fleet.index,
+        bus=fleet.bus_assignment,
+        p_nom_min=fleet.p_nom,
+        p_nom=fleet.p_nom,
+        marginal_cost=0,
+        p_max_pu=p_max_pu,
+        p_nom_extendable=False,
+        carrier="hydro",
+        weight=1.0,
+        build_year=fleet.build_year,
+        lifetime=np.inf,
+    )
+    cf = (p_max_pu.mean() * fleet.p_nom).sum() / fleet.p_nom.sum()
+    fallback_mw = fleet.p_nom[fleet.plant_id_eia.isin(fallback)].sum()
+    logger.info(
+        f"Added {fleet.p_nom.sum() / 1e3:.1f} GW of EIA hydro in {len(fleet)} plants (capacity factor {cf:.3f}); "
+        f"{fallback_mw / 1e3:.2f} GW without a Breakthrough unit within {HYDRO_MATCH_KM:.0f} km "
+        f"take the shape of the {HYDRO_FALLBACK_UNITS} nearest units.",
+    )
 
 
 def apply_pudl_fuel_costs(
@@ -2183,6 +2256,13 @@ def main(snakemake):
         remote_df = pd.read_csv(snakemake.input["remote_resources"])
         remote_ids = {pid for value in remote_df["eia_plant_id"] for pid in _parse_eia_plant_ids(value)}
         plants_prefilter = plants[plants["plant_id_eia"].isin(remote_ids)].copy()
+
+    # every hydro and pumped-storage site, before the regional filter, to tell the
+    # Breakthrough hydro units at pumped-storage sites apart (attach_hydro)
+    hydro_sites = plants.loc[
+        plants.prime_mover_code.isin(["HY", "PS"]),
+        ["plant_id_eia", "prime_mover_code", "latitude", "longitude"],
+    ]
 
     # A run scoped with model_topology.include tiles regions over the footprint only;
     # the seam-plant fallback in filter_plants_by_region must then be distance-bounded.
@@ -2284,14 +2364,14 @@ def main(snakemake):
         renewable_carriers,
     )
 
-    # temporarily adding hydro with breakthrough only data until I can correctly import hydro_data
-    n = attach_breakthrough_renewable_plants(
+    attach_hydro(
         n,
-        snakemake.input["plants_breakthrough"],
-        snakemake.input.bus2sub,
-        snakemake.input.busmap_s,
-        {"hydro": snakemake.input["hydro_breakthrough"]},
-        ["hydro"],
+        plants,
+        hydro_sites,
+        be_plant_fn=snakemake.input.hydro_breakthrough_plant,
+        be_bus2sub_fn=snakemake.input.hydro_breakthrough_bus2sub,
+        be_sub_fn=snakemake.input.hydro_breakthrough_sub,
+        be_profile_fn=snakemake.input.hydro_breakthrough,
     )
 
     # Runs last among the attach_* steps: remote VRE contracts copy the
