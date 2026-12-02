@@ -486,6 +486,9 @@ def _rescale_requirement_mu(n: pypsa.Network) -> None:
     ``<name>`` row whose ``mu`` is the raw dual, here per GWh of credits (:data:`REC_UNIT`).
     Set from the model's dual, not divided in place, so that a second call changes nothing;
     only the requirements of the model just solved are touched (myopic keeps earlier rows).
+    The value is written as pypsa writes it (the dual's 0-d DataArray), so that it takes
+    the same form in the column: an object column holding DataArrays and floats together
+    cannot be exported to netCDF.
     """
     glcs = n.global_constraints
     for name in n.model.constraints:
@@ -494,7 +497,7 @@ def _rescale_requirement_mu(n: pypsa.Network) -> None:
         row = name.split("-", 1)[1]
         dual = n.model.constraints[name].dual
         if row in glcs.index and dual is not None:
-            glcs.loc[row, "mu"] = float(dual.item()) / REC_UNIT
+            glcs.loc[row, "mu"] = dual / REC_UNIT
 
 
 def store_state_rec_results(n: pypsa.Network) -> None:

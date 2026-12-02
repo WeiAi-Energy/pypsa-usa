@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 import pypsa
 import pytest
+import xarray as xr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -267,6 +268,30 @@ def test_requirement_mu_in_global_constraints_is_per_mwh():
     weight = float(n.investment_period_weightings.objective[2030])
     assert float(n.global_constraints.at[row, "mu"]) == pytest.approx(raw / REC_UNIT)
     assert float(n.global_constraints.at[row, "mu"]) == pytest.approx(price * weight)
+
+
+def test_rescaled_mu_keeps_an_object_column_exportable(tmp_path):
+    """In the workflow's networks mu is an object column of the 0-d DataArrays pypsa writes.
+
+    A float among them made netCDF export fail ("mixed native types: float, DataArray"),
+    on the iteration columns (mu_iter<i>_h<horizon>) the next horizon copies it into.
+    """
+    n = _two_state_network()
+    n.add("GlobalConstraint", "unbinding", sense="<=", constant=float("inf"))
+    inputs = _inputs({"AA": 0.5}, rectable={"AA": {"BB": 1}}, oosfrac=pd.Series({"AA": 0.25}))
+    n.optimize(
+        solver_name="highs",
+        multi_investment_periods=True,
+        assign_all_duals=True,
+        extra_functionality=lambda n, _: add_state_rec_constraints(n, inputs),
+    )
+    glcs = n.global_constraints
+    # as the workflow's networks hold it: every value the DataArray pypsa assigned
+    glcs["mu"] = pd.Series([xr.DataArray(float(v)) for v in glcs.mu], index=glcs.index, dtype=object)
+    store_state_rec_results(n)
+
+    assert {type(v) for v in n.global_constraints.mu} == {xr.DataArray}
+    n.export_to_netcdf(tmp_path / "solved.nc")
 
 
 def test_myopic_horizons_keep_earlier_rec_results():
