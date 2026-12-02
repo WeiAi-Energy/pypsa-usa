@@ -571,9 +571,14 @@ def freeze_prior_periods(n: pypsa.Network, prior_period: int):
         # for the next period — without this, p_nom still holds the pre-solve value
         # (e.g. 0 for a new-build), so the next period's dispatch constraints would
         # see the wrong installed capacity. A capacity below CARRY_TOLERANCE is what a
-        # barrier solve without crossover leaves on an asset it does not build (~1e-6 MW):
-        # fixed, it would put bounds of that size into every snapshot of the next horizon,
-        # on which the barrier stalls, so it is dropped
+        # barrier solve without crossover leaves on an asset it does not build (~1e-6 MW),
+        # and it is dropped: carried, every such asset would keep its dispatch columns in
+        # every snapshot of the next horizon. On the myopic 3072-county quick test, carrying
+        # every capacity left the 2040 solves with 1.9M columns after presolve instead of
+        # 1.3M (dropping below 0.1 MW), 15% more nonzeros and 8% more barrier work, at the
+        # same iteration counts, all optimal: the tiny bounds did not stall the barrier.
+        # Most of those columns are the ~1e-6 MW leftovers; dropping below 0.1 MW instead of
+        # CARRY_TOLERANCE removed only ~26k more (thinly spread new storage)
         built = c.static.loc[prior, attr + "_opt"].astype(float)
         c.static.loc[prior, attr] = built.where(built >= CARRY_TOLERANCE, 0.0)
 
