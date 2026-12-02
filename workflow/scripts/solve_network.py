@@ -79,6 +79,7 @@ from opts.sssc import add_period_sssc_constraints, store_period_sssc_capacity
 from opts.state_rec import STATE_REC_META_KEY, store_state_rec_results
 from opts.transmission import (
     add_period_transmission_limits,
+    impedance_fixed_lines,
     mark_staged_transmission,
     store_period_transmission_capacity,
 )
@@ -320,6 +321,11 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=Fal
                 kwargs[key] = cf_solving[key]
         if warm_start:
             kwargs["warm_start"] = True
+        # in periods without new circuits the impedance cannot change: the slp iterations
+        # neither linearise it nor damp it, and iterate only the line ratings (SSSC terms)
+        fixed = impedance_fixed_lines(n, kwargs.get("snapshots", n.snapshots))
+        if not fixed.empty:
+            kwargs["fixed_impedance"] = fixed
         try:
             status, condition = n.optimize.optimize_transmission_expansion_iteratively(
                 **kwargs,

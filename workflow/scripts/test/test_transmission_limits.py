@@ -8,6 +8,7 @@ from opts.line_upgrades import NEW_BUILD_MAX_COLUMN, _add_new_build_max
 from opts.transmission import (
     NO_EXPANSION_TYPE,
     add_period_transmission_limits,
+    impedance_fixed_lines,
     mark_staged_transmission,
     store_period_transmission_capacity,
     vintaged_branches,
@@ -371,6 +372,23 @@ def test_period_before_first_entry_allows_reconductoring():
     assert n.lines.at["ab", "s_nom_2030_opt"] == pytest.approx(200)
     assert n.lines.at["ab", "s_nom_uprate_2030_opt"] == pytest.approx(100)
     assert n.lines.at["ab", "s_nom_2040_opt"] == pytest.approx(250)
+
+
+@needs_uprate
+def test_impedance_fixed_lines_are_those_of_periods_without_new_circuits():
+    """Before the first ll entry the lines build no new circuits and keep their impedance.
+
+    impedance_fixed_lines reports them only for a model of such periods alone, e.g. the first
+    horizon of a myopic optimisation.
+    """
+    n = two_bus_network()
+    set_transmission_limit_by_period(n, parse_ll_by_period("2040v1.5"))
+    n.lines["s_nom_uprate_max"] = 100.0
+    n.lines["s_nom_max"] += n.lines.s_nom_uprate_max
+
+    first = n.snapshots[n.snapshots.get_level_values(0) == 2030]
+    assert list(impedance_fixed_lines(n, first)) == ["ab"]
+    assert impedance_fixed_lines(n, n.snapshots).empty  # 2040 builds new circuits
 
 
 def test_fix_inter_trans_grp_limit_counts_fixed_lines():

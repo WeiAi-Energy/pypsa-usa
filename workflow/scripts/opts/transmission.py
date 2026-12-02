@@ -45,6 +45,7 @@ __all__ = [
     "NO_EXPANSION_TYPE",
     "add_period_transmission_limits",
     "has_period_transmission_limits",
+    "impedance_fixed_lines",
     "installed_capacity",
     "mark_staged_transmission",
     "modelled_periods",
@@ -70,6 +71,45 @@ def no_expansion_periods(n: pypsa.Network) -> set[int]:
     glcs = n.global_constraints
     periods = glcs.loc[glcs.type == NO_EXPANSION_TYPE, "investment_period"].dropna()
     return {int(p) for p in periods}
+
+
+def impedance_fixed_lines(n: pypsa.Network, snapshots: pd.Index) -> pd.Index:
+    """
+    Extendable lines whose impedance-defining capacity stays at ``s_nom`` in every period of ``snapshots``.
+
+    pypsa-bill's ``F = s_nom + impedance_factor * (S - s_nom - R)`` moves with the new
+    circuits ``S - s_nom - R`` only. A period without new circuits caps them at the installed
+    capacity above ``s_nom`` (:func:`_add_no_expansion`: ``S - R <= installed``), zero in the
+    last modelled period, and they are not negative where pypsa-bill bounds the uprate by
+    ``R <= S - s_nom`` (lines with one) or ``s_nom_min >= s_nom`` (lines without). For these
+    lines pypsa-bill's ``fixed_impedance`` leaves out the linearisation of the voltage law and
+    the proximal term, which would only act on a deviation that is always zero. It takes one
+    set of lines for all modelled periods, so every period has to build no new circuits, e.g.
+    the first horizon of a myopic optimisation.
+    """
+    empty = pd.Index([], dtype=object, name="name")
+    if not isinstance(snapshots, pd.MultiIndex):
+        return empty
+    periods = list(pd.Index(snapshots.get_level_values(0)).unique())
+    if not periods or not set(periods) <= no_expansion_periods(n):
+        return empty
+    c = n.components["Line"]
+    lines = c.static
+    if lines.empty:
+        return empty
+    candidates = _transmission(c).intersection(lines.index[lines.s_nom_extendable.astype(bool)])
+    base = lines["s_nom"].astype(float)
+    with_uprate = getattr(c, "uprate_extendables", pd.Index([]))
+    floor = lines["s_nom_min"].astype(float)
+    not_negative = candidates.isin(with_uprate) | (floor.reindex(candidates) >= base.reindex(candidates) - 1e-6)
+    fixed = candidates[np.asarray(not_negative)]
+    last = periods[-1]
+    for period in periods:
+        active = c.get_active_assets(investment_period=period).reindex(fixed, fill_value=False)
+        fixed = fixed[active.to_numpy()]
+        room = installed_capacity(c, fixed, "s_nom", period, last).astype(float) - base[fixed]
+        fixed = fixed[(room <= 1e-6).to_numpy()]
+    return fixed.rename("name")
 
 
 def modelled_periods(n: pypsa.Network, snapshots: pd.Index) -> tuple[pd.Index, list]:
