@@ -48,6 +48,7 @@ __all__ = [
     "installed_capacity",
     "mark_staged_transmission",
     "modelled_periods",
+    "no_expansion_periods",
     "period_capacity_column",
     "period_capacity_variable",
     "store_period_transmission_capacity",
@@ -62,6 +63,13 @@ def _period_limits(n: pypsa.Network) -> pd.DataFrame:
 
 def has_period_transmission_limits(n: pypsa.Network) -> bool:
     return not _period_limits(n).empty
+
+
+def no_expansion_periods(n: pypsa.Network) -> set[int]:
+    """Investment periods that build no new circuits (a ``NO_EXPANSION_TYPE`` GlobalConstraint)."""
+    glcs = n.global_constraints
+    periods = glcs.loc[glcs.type == NO_EXPANSION_TYPE, "investment_period"].dropna()
+    return {int(p) for p in periods}
 
 
 def modelled_periods(n: pypsa.Network, snapshots: pd.Index) -> tuple[pd.Index, list]:

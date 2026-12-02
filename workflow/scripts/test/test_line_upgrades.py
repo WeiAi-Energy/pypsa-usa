@@ -180,6 +180,46 @@ def test_iterative_final_solve_holds_the_uprate():
     assert n.lines.at["ac", "x"] == pytest.approx(10.0)
 
 
+def _no_expansion(n, period):
+    from opts.transmission import NO_EXPANSION_TYPE
+
+    n.add(
+        "GlobalConstraint",
+        f"no_expansion_{period}",
+        type=NO_EXPANSION_TYPE,
+        investment_period=period,
+        carrier_attribute="AC, DC",
+        sense="<=",
+        constant=0.0,
+    )
+
+
+def test_no_dlr_on_new_build_in_a_period_without_new_circuits():
+    """Without new circuits (the first myopic horizon) e_p <= N_p = 0: e is not created at all."""
+    n = triangle()
+    _no_expansion(n, 2030)
+    classes, per_line, hourly = upgrade_data(n)
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
+    n.optimize.create_model(multi_investment_periods=True)
+    add_line_upgrade_constraints(n, n.snapshots)
+    assert f"{PREFIX}-e" not in n.model.variables
+    assert f"{PREFIX}-d_o" in n.model.variables
+
+
+def test_dlr_on_new_build_only_in_periods_with_new_circuits():
+    """e exists in the period that may build circuits, not in the one before; the model solves."""
+    n = triangle(periods=(2030, 2040), loads={2030: 120.0, 2040: 160.0})
+    _no_expansion(n, 2030)
+    classes, per_line, hourly = upgrade_data(n)
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
+    status, _ = n.optimize(multi_investment_periods=True, extra_functionality=add_line_upgrade_constraints, **SOLVER)
+    assert status == "ok"
+    labels = n.model[f"{PREFIX}-e"].labels.sel(name="ac")
+    assert int(labels.sel(upgrade_period=2030)) == -1
+    assert int(labels.sel(upgrade_period=2040)) >= 0
+    store_line_upgrades(n)
+
+
 def test_shares_do_not_decrease_over_periods():
     n = triangle(periods=(2030, 2040), loads={2030: 120.0, 2040: 80.0})
     volume_limit(n)

@@ -55,6 +55,7 @@ import pandas as pd
 import pypsa
 import xarray as xr
 from constants import CARRY_TOLERANCE
+from opts.transmission import installed_capacity, no_expansion_periods
 from pypsa.optimization.staged import period_capacity_column, period_capacity_variable
 
 logger = logging.getLogger(__name__)
@@ -356,9 +357,16 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
         m.add_constraints(variables["d_r"] - rho, "<=", 0, name=f"{PREFIX}-dlr_on_reconductored")
     ext = names.intersection(lines.index[lines.s_nom_extendable.astype(bool)])
     new_build = names.intersection(ext.union(lines.index[lines[BASE_COLUMN] < lines.s_nom - 1e-6]))
+    # DLR on new build only where a period can have new build: elsewhere e_p <= N_p = 0 holds
+    # it at zero through two rows, which presolve cannot see with aggregation off
+    e_exists = None
+    if data.dlr and not new_build.empty:
+        e_exists = _new_build_room(n, new_build, periods, period_index) > NEW_BUILD_TOLERANCE
+        new_build = new_build[e_exists.any(DIM).to_numpy()]
+        e_exists = e_exists.sel(name=new_build)
     if data.dlr and not new_build.empty:
         line_coords = xr.Coordinates({DIM: period_index, "name": new_build})
-        variables["e"] = m.add_variables(lower=0, coords=line_coords, name=f"{PREFIX}-e")
+        variables["e"] = m.add_variables(lower=0, coords=line_coords, name=f"{PREFIX}-e", mask=e_exists)
 
     base = lines[BASE_COLUMN].astype(float)
     w = data.uprate.sel(name=names)
@@ -372,9 +380,10 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
             m.add_constraints(
                 r_expr.sel(name=uprate_held.index), "=", _da(uprate_held), name=f"{PREFIX}-uprate-held-{label}"
             )
-        # e_p <= N_p = S_p - s0 - R_p
+        # e_p <= N_p = S_p - s0 - R_p, where e_p exists
         if "e" in variables:
             e = variables["e"].sel({DIM: label})
+            exists = e_exists.sel({DIM: label})
             cap_parts, cap_fixed = _capacity(n, new_build, p, periods, "s_nom")
             for i, (var, sub) in enumerate(cap_parts):
                 lhs = e.sel(name=sub) - var.sel(name=sub)
@@ -383,7 +392,13 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
                     lhs = lhs + r_expr.sel(name=rec).reindex(
                         name=sub, fill_value={"vars": -1, "coeffs": 0.0, "const": 0.0}
                     )
-                m.add_constraints(lhs, "<=", _da(-base[sub]), name=f"{PREFIX}-e-new_build-{label}-{i}")
+                m.add_constraints(
+                    lhs,
+                    "<=",
+                    _da(-base[sub]),
+                    name=f"{PREFIX}-e-new_build-{label}-{i}",
+                    mask=exists.sel(name=sub),
+                )
             if not cap_fixed.empty:
                 sub = cap_fixed.index
                 rhs = cap_fixed - base[sub]
@@ -393,13 +408,48 @@ def add_line_upgrade_constraints(n: pypsa.Network, snapshots: pd.Index) -> None:
                     lhs = lhs + r_expr.sel(name=rec).reindex(
                         name=sub, fill_value={"vars": -1, "coeffs": 0.0, "const": 0.0}
                     )
-                m.add_constraints(lhs, "<=", _da(rhs.clip(lower=0.0)), name=f"{PREFIX}-e-new_build-fixed-{label}")
+                m.add_constraints(
+                    lhs,
+                    "<=",
+                    _da(rhs.clip(lower=0.0)),
+                    name=f"{PREFIX}-e-new_build-fixed-{label}",
+                    mask=exists.sel(name=sub),
+                )
 
     _add_new_build_max(n)
     _add_previous_new_build(n)
-    _add_monotonicity(n, variables, period_index)
+    _add_monotonicity(n, variables, period_index, e_exists)
     _add_flow_terms(n, data, variables, names, periods, period_index, snapshots)
     _add_costs(n, data, variables, names, periods, period_index, reconductorable)
+
+
+def _new_build_room(n: pypsa.Network, names: pd.Index, periods: list, period_index: pd.Index) -> xr.DataArray:
+    """
+    The most new build ``N_p = S_p - s0 - R_p`` each line of ``names`` can have per period, inf without a limit.
+
+    A fixed line (the final solve of the iterative expansion) has its capacity less the
+    uprate it holds; an extendable line in a period without new circuits the installed
+    capacity above ``s0`` (``S_p - R_p <= installed``, opts.transmission). Both are zero
+    in the first horizon of a myopic optimisation, whose lines build no new circuits.
+    """
+    lines = n.lines
+    c = n.components["Line"]
+    base = lines[BASE_COLUMN].reindex(names).astype(float)
+    without = no_expansion_periods(n)
+    last = periods[-1]
+    room = pd.DataFrame(np.inf, index=period_index, columns=names)
+    for p, label in zip(periods, period_index):
+        cap_parts, cap_fixed = _capacity(n, names, p, periods, "s_nom")
+        if not cap_fixed.empty:
+            _, held = _capacity(n, cap_fixed.index, p, periods, UPRATE)
+            held = held.reindex(cap_fixed.index).fillna(0.0)
+            room.loc[label, cap_fixed.index] = (cap_fixed - base[cap_fixed.index] - held).to_numpy()
+        if p is not None and int(p) in without:
+            extendable = pd.Index([name for _, sub in cap_parts for name in sub])
+            if not extendable.empty:
+                installed = installed_capacity(c, extendable, "s_nom", p, last).astype(float)
+                room.loc[label, extendable] = (installed - base[extendable]).to_numpy()
+    return xr.DataArray(room.to_numpy(), coords={DIM: period_index, "name": names}, dims=(DIM, "name"))
 
 
 def _add_new_build_max(n: pypsa.Network) -> None:
@@ -456,8 +506,14 @@ def _add_previous_new_build(n: pypsa.Network) -> None:
     )
 
 
-def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index) -> None:
-    """Shares change only as single lines can; myopic horizons start from the last one's."""
+def _add_monotonicity(
+    n: pypsa.Network, variables: dict, period_index: pd.Index, e_exists: xr.DataArray | None = None
+) -> None:
+    """Shares change only as single lines can; myopic horizons start from the last one's.
+
+    ``e_exists`` marks where DLR on new build has a variable (see ``_new_build_room``); its
+    rows are left out where neither period has one.
+    """
     m = n.model
     rho = variables["rho"]
     combos = {"rho": rho}
@@ -469,8 +525,15 @@ def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index)
         combos["e"] = variables["e"]
     for key, expr in combos.items():
         for earlier, later in pairwise(period_index):
+            mask = None
+            if key == "e" and e_exists is not None:
+                mask = e_exists.sel({DIM: earlier}) | e_exists.sel({DIM: later})
             m.add_constraints(
-                expr.sel({DIM: earlier}) - expr.sel({DIM: later}), "<=", 0, name=f"{PREFIX}-{key}-monotonic-{later}"
+                expr.sel({DIM: earlier}) - expr.sel({DIM: later}),
+                "<=",
+                0,
+                name=f"{PREFIX}-{key}-monotonic-{later}",
+                mask=mask,
             )
     state = getattr(n, "line_upgrade_state", None)
     if not state:
@@ -490,6 +553,15 @@ def _add_monotonicity(n: pypsa.Network, variables: dict, period_index: pd.Index)
         if key == "e":
             floor = _cap_at_fixed_new_build(n, floor)
         carried = floor >= CARRY_TOLERANCE
+        if key == "e" and e_exists is not None:
+            # a floor carried onto e where it has no variable would read 0 >= floor
+            exists = e_exists.sel({DIM: first})
+            missing = carried & ~exists.reindex_like(carried, fill_value=False)
+            if bool(missing.any()):
+                logger.warning(
+                    f"DLR on new build carried on {int(missing.sum())} lines without new-build room; floor dropped."
+                )
+            carried = carried & exists.reindex_like(carried, fill_value=False)
         if not bool(carried.any()):
             continue
         m.add_constraints(
