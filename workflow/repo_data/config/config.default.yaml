@@ -627,7 +627,7 @@ solving:
       BarConvTol: 1.e-5
       OptimalityTol: 1.e-4
       FeasibilityTol: 1.e-3
-      ScaleFlag: 1
+      ScaleFlag: 1                         # 2 (geometric) took 31-43 % more barrier work on the 3072-county quick test
       Seed: 123
       AggFill: 0
       PreDual: 0

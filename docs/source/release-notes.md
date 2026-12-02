@@ -7,8 +7,9 @@
   marginal costs) is below what a barrier solve without crossover resolves, so it does not
   break ties between equivalent solutions.
 
-- **`solver_options: gurobi-default` uses `ScaleFlag: 2`** (geometric scaling), which
-  needed about 10 % less barrier work than `ScaleFlag: 1` on the 3072-county test case.
+- **`solver_options: gurobi-default` keeps `ScaleFlag: 1`.** Geometric scaling
+  (`ScaleFlag: 2`) took 31-43 % more barrier work per solve on the myopic 3072-county
+  quick test (2030 and 2040, with the line iterations).
 
 - **The final solve of the line iteration drops barrier round-off from fixed
   capacities** (`solving: options: capacity_tolerance`, 1e-3 MW): lines and HVDC links
