@@ -590,7 +590,7 @@ solving:
     # proximal_weight: 0.5                 # OPTIONAL (slp): initial proximal weight; 0 = linear iterations (HiGHS can solve)
     # proximal_adaptive: true              # OPTIONAL (slp): double the weight when steps reverse
     # proximal_ceiling: 4.0                # OPTIONAL (slp): upper bound of the adaptive weight
-    # sensitivity_tolerance: 1.e-4         # OPTIONAL (slp): drop line sensitivities below this share of the line's voltage drop
+    # sensitivity_tolerance: 1.e-3         # OPTIONAL (slp): drop line sensitivities below this share of the line's voltage drop
     # capacity_tolerance: 1.e-3            # OPTIONAL: MW; the final solve fixes branches less than this above their minimum at it, and zeroes smaller uprates
     capacity_copies: true                  # with representative periods: one copy of each capacity variable per period, a ~1/4 barrier factor (sets Gurobi Aggregate=0)
     capacity_copies_storage: false         # copy the storage capacities as well (removes their dense barrier columns, but spreads new storage thinly over every bus; see opts/capacity_copies.py)
