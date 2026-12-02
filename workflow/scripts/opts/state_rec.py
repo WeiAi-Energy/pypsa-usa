@@ -7,8 +7,9 @@ CONSTRAINTS"). Its input tables, ``inputs/state_policies/*.csv``, are copied unc
 ``repo_data/config/policy_constraints/reeds/`` (see the README there).
 
 For every investment period and category ``c`` (``rps`` = ReEDS ``RPS_All``, ``ces`` = ``CES``)
-the model gets non-negative REC variables ``R[c, i, st, ast]``, the MWh of credits that carrier
-``i`` generates in state ``st`` and that count toward the requirement of state ``ast``. A credit
+the model gets non-negative REC variables ``R[c, i, st, ast]``, the credits (in GWh,
+:data:`REC_UNIT`) that carrier ``i`` generates in state ``st`` and that count toward the
+requirement of state ``ast``. A credit
 is used at home (``st == ast``), traded unbundled (``rectable = 1``) or bundled with power
 (``rectable = 2``):
 
@@ -43,6 +44,12 @@ Departures from ReEDS:
 - No alternative compliance payments (the requirements are hard), no voluntary REC market, no
   Canadian imports and no distributed PV (neither is modelled), no solar/wind carve-outs (the
   ReEDS default ``GSw_StateRPS_Carveouts = 0``).
+
+The REC variables are in GWh rather than MWh: state requirements reach 4e8 MWh, which as
+right-hand sides (and as values of the REC variables) sit five orders of magnitude above the
+rest of the model, in which the barrier's absolute residuals then stall. In GWh the largest is
+4e5, and the REC coefficient in the generation and bundled rows is 1e3, within the range of the
+snapshot weights there. Stored results are in MWh and $/MWh.
 """
 
 from __future__ import annotations
@@ -60,6 +67,9 @@ from opts._helpers import get_model_horizon
 logger = logging.getLogger(__name__)
 
 CATEGORIES = ("rps", "ces")
+
+#: MWh per unit of a REC variable (the REC variables are in GWh, see the module docstring)
+REC_UNIT = 1e3
 
 #: RPS-eligible carriers: the ReEDS ``re`` techs that the model has (ReEDS counts H2-CT as RE).
 RPS_CARRIERS = [
@@ -373,7 +383,7 @@ def add_state_rec_constraints(n: pypsa.Network, inputs: RecInputs, distribution_
             mult = lc["mult"].groupby(source).first().reindex(sold_sources)
             mult = xr.DataArray(mult.to_numpy(), coords={"source": sold_sources}, dims="source")
             m.add_constraints(
-                generation.sel(source=sold_sources) * mult - sold >= 0,
+                generation.sel(source=sold_sources) * mult - REC_UNIT * sold >= 0,
                 name=f"StateREC-{c}_{period}_generation",
             )
 
@@ -390,7 +400,7 @@ def add_state_rec_constraints(n: pypsa.Network, inputs: RecInputs, distribution_
                     logger.warning(f"{c.upper()} of {ast} in {period} skipped: no carrier can earn its credits.")
                     continue
                 m.add_constraints(
-                    recs.sel(rec=ids[into]).sum() >= required,
+                    recs.sel(rec=ids[into]).sum() >= required / REC_UNIT,
                     name=f"GlobalConstraint-{ast}_{period}_{c}_limit",
                 )
 
@@ -399,18 +409,18 @@ def add_state_rec_constraints(n: pypsa.Network, inputs: RecInputs, distribution_
                 unbundled_in = lc.index[(lc.ast == ast) & (lc.kind == "unbundled")]
                 if limit is not None and not unbundled_in.empty:
                     m.add_constraints(
-                        recs.sel(rec=ids[unbundled_in]).sum() <= limit * pct * end_use[ast],
+                        recs.sel(rec=ids[unbundled_in]).sum() <= limit * pct * end_use[ast] / REC_UNIT,
                         name=f"StateREC-{ast}_{period}_{c}_unbundled",
                     )
                 oos = inputs.oosfrac.get(ast) if inputs.oosfrac is not None else None
                 if oos is not None and not imported.empty:
                     m.add_constraints(
-                        recs.sel(rec=ids[imported]).sum() <= oos * pct * end_use[ast],
+                        recs.sel(rec=ids[imported]).sum() <= oos * pct * end_use[ast] / REC_UNIT,
                         name=f"StateREC-{ast}_{period}_{c}_oos",
                     )
 
             for (st, ast), group in lc[lc.kind == "bundled"].groupby(["st", "ast"]):
-                lhs = recs.sel(rec=ids[group.index]).sum()
+                lhs = REC_UNIT * recs.sel(rec=ids[group.index]).sum()
                 for var_name, names, sign in flows[(st, ast)]:
                     lhs = lhs - sign * _annual(n, var_name, names, period).sum()
                 m.add_constraints(lhs <= 0, name=f"StateREC-{st}_{ast}_{period}_{c}_bundled")
@@ -443,7 +453,7 @@ def _solved_rec_tables(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
         match = _REC_VARIABLE.fullmatch(name)
         if match is None:
             continue
-        mwh = m.variables[name].solution.to_pandas()
+        mwh = m.variables[name].solution.to_pandas() * REC_UNIT
         mwh = mwh[mwh >= MIN_STORED_MWH]
         parts = mwh.index.str.split("|", expand=True).to_frame(index=False)
         parts.columns = ["carrier", "seller", "buyer", "kind"]
@@ -459,13 +469,32 @@ def _solved_rec_tables(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
             continue
         period = int(match["period"])
         dual = m.constraints[name].dual
-        dual = float(dual.item()) if dual is not None else np.nan
+        # per GWh of credits (REC_UNIT) in the model
+        dual = float(dual.item()) / REC_UNIT if dual is not None else np.nan
         # like marginal_price: per MWh of the period's annual energy, not discounted
         weight = float(weights.get(period, 1.0)) if n._multi_invest else 1.0
         prices.append((match["category"], period, match["state"], dual / weight))
 
     trades = pd.concat(trades, ignore_index=True) if trades else pd.DataFrame(columns=TRADE_COLUMNS)
     return trades[TRADE_COLUMNS], pd.DataFrame(prices, columns=PRICE_COLUMNS)
+
+
+def _rescale_requirement_mu(n: pypsa.Network) -> None:
+    """Put the requirement duals that pypsa copied to ``n.global_constraints.mu`` in $/MWh.
+
+    With ``assign_all_duals`` pypsa gives every ``GlobalConstraint-<name>`` model constraint a
+    ``<name>`` row whose ``mu`` is the raw dual, here per GWh of credits (:data:`REC_UNIT`).
+    Set from the model's dual, not divided in place, so that a second call changes nothing;
+    only the requirements of the model just solved are touched (myopic keeps earlier rows).
+    """
+    glcs = n.global_constraints
+    for name in n.model.constraints:
+        if _REC_REQUIREMENT.fullmatch(name) is None:
+            continue
+        row = name.split("-", 1)[1]
+        dual = n.model.constraints[name].dual
+        if row in glcs.index and dual is not None:
+            glcs.loc[row, "mu"] = float(dual.item()) / REC_UNIT
 
 
 def store_state_rec_results(n: pypsa.Network) -> None:
@@ -480,6 +509,7 @@ def store_state_rec_results(n: pypsa.Network) -> None:
     the same periods, so a myopic solve keeps every horizon. Without state REC constraints in
     the model nothing is stored.
     """
+    _rescale_requirement_mu(n)
     trades, prices = _solved_rec_tables(n)
     if trades.empty and prices.empty:
         return

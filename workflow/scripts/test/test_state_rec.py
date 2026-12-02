@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _helpers import get_multiindex_snapshots
 from opts.state_rec import (
     INPUT_KEYS,
+    REC_UNIT,
     STATE_REC_META_KEY,
     RecInputs,
     add_state_rec_constraints,
@@ -165,7 +166,7 @@ def test_unbundled_credits_meet_the_requirement():
     assert energy["wind"] == pytest.approx(0.5 * 400 * 0.95)
     assert energy["solar"] == pytest.approx(0)
     con = n.model.constraints["GlobalConstraint-AA_2030_rps_limit"]
-    assert float(con.rhs) == pytest.approx(190)
+    assert float(con.rhs) * REC_UNIT == pytest.approx(190)  # MWh; the model counts RECs in GWh
 
 
 def test_one_period_of_several_as_in_a_myopic_horizon():
@@ -237,6 +238,35 @@ def test_rec_trades_and_prices_are_stored_and_survive_netcdf(tmp_path):
     assert (trades.period == 2030).all()
     price = prices.set_index(["category", "state"]).price
     assert price[("rps", "AA")] == pytest.approx(70)
+
+
+def test_requirement_mu_in_global_constraints_is_per_mwh():
+    """assign_all_duals copies the requirement's dual (per GWh of credits) to global_constraints.mu.
+
+    Storing the results puts it per MWh, as the stored price before the period weight, and a
+    second store leaves it so.
+    """
+    n = _two_state_network()
+    # as in the workflow's networks, which have global constraints (an empty table makes
+    # pypsa's placeholder row for a custom constraint float-typed, which rejects bus = "")
+    n.add("GlobalConstraint", "unbinding", sense="<=", constant=float("inf"))
+    inputs = _inputs({"AA": 0.5}, rectable={"AA": {"BB": 1}}, oosfrac=pd.Series({"AA": 0.25}))
+    n.optimize(
+        solver_name="highs",
+        multi_investment_periods=True,
+        assign_all_duals=True,
+        extra_functionality=lambda n, _: add_state_rec_constraints(n, inputs),
+    )
+    row = "AA_2030_rps_limit"
+    raw = float(n.global_constraints.at[row, "mu"])
+    store_state_rec_results(n)
+    store_state_rec_results(n)
+
+    _, prices = state_rec_results(n)
+    price = prices.set_index(["category", "state"]).price[("rps", "AA")]
+    weight = float(n.investment_period_weightings.objective[2030])
+    assert float(n.global_constraints.at[row, "mu"]) == pytest.approx(raw / REC_UNIT)
+    assert float(n.global_constraints.at[row, "mu"]) == pytest.approx(price * weight)
 
 
 def test_myopic_horizons_keep_earlier_rec_results():
