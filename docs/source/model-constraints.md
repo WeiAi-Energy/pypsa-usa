@@ -238,6 +238,14 @@ non-extendable assets through the LP; in myopic runs, targets with `max = 0` are
 enforced by zeroing the affected non-extendable capacities before each horizon's solve
 (`apply_forced_retirements`).
 
+Under economic retirement (`electricity: retirement: economic`) the existing plants are
+extendable `<name> existing` units whose capacity may only fall, so they sit in
+{math}`A^{ext}` rather than in {math}`p^{exist}`. The keyword `existing` accounts for them:
+`max = existing` means no new build, {math}`\sum_{a \in A^{ext} \setminus E} P^{nom}_a \leq 0`
+with {math}`E` the existing units, which may keep running or retire; `min = existing` sets
+{math}`\underline{P}` to the installed capacity, {math}`p^{exist}` plus the capacity of
+{math}`E`, so that the region's capacity does not fall below it.
+
 :::{figure} _static/generated/tct_targets.png
 :width: 100%
 :alt: Four CONUS maps of the default technology capacity targets: nuclear no-build regions, forced retirements, storage mandates and offshore wind mandates

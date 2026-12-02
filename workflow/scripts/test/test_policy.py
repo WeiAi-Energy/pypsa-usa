@@ -855,6 +855,54 @@ def test_tct_existing_target_on_a_string_csv(policy_network, tmp_path):
     assert any("max" in c for c in n.model.constraints)
 
 
+def test_tct_existing_counts_existing_plants_kept_for_economic_retirement(policy_network, tmp_path):
+    """Existing plants split off for economic retirement are extendable but not new build.
+
+    ``max = existing`` (no new build) leaves them out, with a right-hand side of exactly zero,
+    so they may keep running; ``min = existing`` counts their capacity as installed.
+    """
+    from opts.policy import add_technology_capacity_target_constraints
+
+    n = policy_network
+    # as add_extra_components.split_retirement_gens with economic retirement
+    n.add(
+        "Generator",
+        "nuc existing",
+        bus="z1",
+        carrier="nuclear",
+        p_nom=100.0,
+        p_nom_max=100.0,
+        p_nom_extendable=True,
+        capital_cost=10.0,
+    )
+    n.add("Generator", "nuc new", bus="z1", carrier="nuclear", p_nom_extendable=True, capital_cost=1000.0)
+    fn = tmp_path / "tct.csv"
+    fn.write_text(
+        "name,planning_horizon,region,carrier,min,max\n"
+        "nuclear_no_build,all,CA,nuclear,,existing\n"
+        "nuclear_keep,all,CA,nuclear,existing,\n"
+    )
+    n.optimize.create_model(multi_investment_periods=True)
+    add_technology_capacity_target_constraints(n, {"electricity": {"technology_capacity_targets": str(fn)}})
+
+    p_nom = n.model["Generator-p_nom"]
+    existing, new = (int(p_nom.sel(name=name).labels) for name in ("nuc existing", "nuc new"))
+
+    # the constraints are named after the row of the CSV
+    (no_build,) = [n.model.constraints[c] for c in n.model.constraints if c.endswith("_all_max")]
+    (keep,) = [n.model.constraints[c] for c in n.model.constraints if c.endswith("_all_min")]
+
+    assert float(no_build.rhs) == 0.0
+    lhs = set(no_build.lhs.vars.values.ravel()) - {-1}
+    assert new in lhs
+    assert existing not in lhs
+
+    lhs = set(keep.lhs.vars.values.ravel()) - {-1}
+    assert {existing, new} <= lhs
+    # the installed 100 MW, of which no non-extendable capacity is netted out
+    assert float(keep.rhs) == pytest.approx(100.0)
+
+
 def test_rps_and_ces_in_one_zone_and_year_get_one_constraint_each(policy_network, tmp_path):
     """A REC trading zone with both an RPS and a CES in a year gets two constraints, not a name clash."""
     from opts.policy import add_RPS_constraints

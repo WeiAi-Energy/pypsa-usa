@@ -24,6 +24,21 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["CES_CARRIERS", "RPS_CARRIERS"]
 
+#: suffix of the existing capacity add_extra_components.split_retirement_gens splits off an
+#: extendable generator; extendable itself under economic retirement, so that it can retire
+EXISTING_SUFFIX = " existing"
+
+
+def _capacity_sum(n, assets: dict):
+    """Sum of the capacity variables of the extendable ``assets`` (component -> frame), None without any."""
+    terms = [n.model[f"{c}-p_nom"].loc[df.index].sum() for c, df in assets.items() if not df.empty]
+    if not terms:
+        return None
+    total = terms[0]
+    for term in terms[1:]:
+        total = total + term
+    return total
+
 
 def add_technology_capacity_target_constraints(n, config):
     """
@@ -118,57 +133,23 @@ def add_technology_capacity_target_constraints(n, config):
         if region_buses.empty or (lhs_gens_ext.empty and lhs_storage_ext.empty and lhs_link_ext.empty):
             continue
 
-        if not lhs_gens_ext.empty:
-            grouper_g = pd.concat(
-                [lhs_gens_ext.bus.map(n.buses.country), lhs_gens_ext.carrier],
-                axis=1,
-            ).rename_axis(
-                "name",
-            )
-            lhs_g = n.model["Generator-p_nom"].loc[lhs_gens_ext.index].groupby(grouper_g).sum().rename(bus="country")
-        else:
-            lhs_g = None
-
-        if not lhs_storage_ext.empty:
-            grouper_s = pd.concat(
-                [lhs_storage_ext.bus.map(n.buses.country), lhs_storage_ext.carrier],
-                axis=1,
-            ).rename_axis(
-                "name",
-            )
-            lhs_s = n.model["StorageUnit-p_nom"].loc[lhs_storage_ext.index].groupby(grouper_s).sum()
-        else:
-            lhs_s = None
-
-        if not lhs_link_ext.empty:
-            grouper_l = pd.concat(
-                [lhs_link_ext.bus1.map(n.buses.country), lhs_link_ext.carrier],
-                axis=1,
-            ).rename_axis(
-                "name",
-            )
-            lhs_l = n.model["Link-p_nom"].loc[lhs_link_ext.index].groupby(grouper_l).sum()
-        else:
-            lhs_l = None
-
-        if lhs_g is None and lhs_s is None and lhs_l is None:
+        ext = {"Generator": lhs_gens_ext, "StorageUnit": lhs_storage_ext, "Link": lhs_link_ext}
+        lhs = _capacity_sum(n, ext)
+        if lhs is None:
             continue
-        else:
-            gen = lhs_g.sum() if lhs_g is not None else 0
-            lnk = lhs_l.sum() if lhs_l is not None else 0
-            sto = lhs_s.sum() if lhs_s is not None else 0
-
-        lhs = gen + lnk + sto
 
         lhs_existing = lhs_gens_existing.p_nom.sum() + lhs_storage_existing.p_nom.sum() + lhs_link_existing.p_nom.sum()
+        # existing plants split off for economic retirement are extendable, at most their p_nom
+        retirable = {c: df[df.index.str.endswith(EXISTING_SUFFIX)] for c, df in ext.items()}
+        retirable_capacity = sum(float(df.p_nom.sum()) for df in retirable.values())
 
-        if target["max"] == "existing":
-            target["max"] = ceil_precision(lhs_existing, 2)
-        else:
-            target["max"] = float(target["max"])
+        # max = existing: no new build (below); the existing plants may run or retire
+        no_build = target["max"] == "existing"
+        target["max"] = np.nan if no_build else float(target["max"])
 
         if target["min"] == "existing":
-            target["min"] = floor_precision(lhs_existing, 2)
+            # installed capacity, the existing plants that may retire included
+            target["min"] = floor_precision(lhs_existing + retirable_capacity, 2)
         else:
             target["min"] = float(target["min"])
 
@@ -184,6 +165,22 @@ def add_technology_capacity_target_constraints(n, config):
             logger.debug(
                 f"Adding TCT Constraint: Name: {target.name}, Planning Horizon: {target.planning_horizon}, Region: {target.region}, Carrier: {target.carrier}, Min Value: {target['min']}, Min Value Adj: {rhs}",
             )
+
+        if no_build:
+            # the new-build capacity stays at zero: exactly, so that presolve removes it
+            new = {c: df.drop(retirable[c].index) for c, df in ext.items()}
+            lhs_new = _capacity_sum(n, new)
+            if lhs_new is not None:
+                n.model.add_constraints(
+                    lhs_new <= 0,
+                    name=f"GlobalConstraint-{target.name}_{target.planning_horizon}_max",
+                )
+                added["max"] += 1
+                logger.debug(
+                    f"Adding TCT Constraint: Name: {target.name}, Planning Horizon: {target.planning_horizon}, "
+                    f"Region: {target.region}, Carrier: {target.carrier}, no new build "
+                    f"({retirable_capacity:.1f} MW of existing plants may retire)",
+                )
 
         if not np.isnan(target["max"]):
             residual_tol = 1.0  # MW — treat clustering residuals below this as zero
