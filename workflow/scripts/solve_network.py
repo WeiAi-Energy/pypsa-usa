@@ -276,8 +276,9 @@ def extra_functionality(n, snapshots):
 
     # Last, once every constraint is in place: one copy of each capacity variable per
     # representative period, which shortens the capacity columns of the barrier's A D A'
-    if config["solving"]["options"].get("capacity_copies", True) and representative_periods_metadata(n):
-        add_capacity_copies(n, snapshots)
+    options = config["solving"]["options"]
+    if options.get("capacity_copies", True) and representative_periods_metadata(n):
+        add_capacity_copies(n, snapshots, storage=options.get("capacity_copies_storage", False))
 
 
 # optional `solving.options` passed on to optimize_transmission_expansion_iteratively

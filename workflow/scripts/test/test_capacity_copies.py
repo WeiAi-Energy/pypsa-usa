@@ -13,14 +13,14 @@ from select_representative_periods import META_KEY, apply_representative_periods
 from test_representative_periods import CONFIG, _network
 
 
-def _solve(copies):
+def _solve(copies, storage=True):
     n = _network()
     n.meta = {META_KEY: apply_representative_periods(n, CONFIG)}
 
     def extra_functionality(n, sns):
         add_representative_period_constraints(n, sns)
         if copies:
-            add_capacity_copies(n, sns)
+            add_capacity_copies(n, sns, storage=storage)
 
     status, _ = n.optimize(
         solver_name="highs",
@@ -31,8 +31,9 @@ def _solve(copies):
     return n
 
 
-def test_copies_leave_the_optimum_unchanged():
-    plain, copied = _solve(False), _solve(True)
+@pytest.mark.parametrize("storage", [True, False])
+def test_copies_leave_the_optimum_unchanged(storage):
+    plain, copied = _solve(False), _solve(True, storage=storage)
     assert copied.objective == pytest.approx(plain.objective, rel=1e-6)
     np.testing.assert_allclose(copied.generators.p_nom_opt, plain.generators.p_nom_opt, rtol=1e-5, atol=1e-3)
     np.testing.assert_allclose(copied.storage_units.p_nom_opt, plain.storage_units.p_nom_opt, rtol=1e-5, atol=1e-3)
@@ -68,24 +69,46 @@ def test_each_period_uses_its_own_copy():
         assert row[1] == original
 
 
-def test_storage_capacity_is_not_copied():
-    """Copies of StorageUnit-p_nom stalled the barrier (module docstring): the limits keep the original."""
+def _storage_limits(storage=None):
     n = _network()
     n.meta = {META_KEY: apply_representative_periods(n, CONFIG)}
     n.optimize.create_model(multi_investment_periods=True)
     m = n.model
     sns = m.variables["Generator-p"].indexes["snapshot"]
     add_representative_period_constraints(n, sns)
-    add_capacity_copies(n, sns)
+    if storage is None:
+        add_capacity_copies(n, sns)
+    else:
+        add_capacity_copies(n, sns, storage=storage)
 
     ext = n.storage_units.index[n.storage_units.p_nom_extendable]
     assert not ext.empty
     original = m.variables["StorageUnit-p_nom"].labels.sel(name=ext).to_numpy()
     copies = m.variables[NAME].labels.to_numpy()
-    for attr in ("state_of_charge", "p_dispatch", "p_store"):
-        used = m.constraints[f"StorageUnit-ext-{attr}-upper"].vars.sel(name=ext).to_numpy()
-        assert np.isin(original, used).all()
-        assert not np.isin(used, copies).any()
+    used = {
+        attr: m.constraints[f"StorageUnit-ext-{attr}-upper"].vars.sel(name=ext).to_numpy()
+        for attr in ("state_of_charge", "p_dispatch", "p_store")
+    }
+    return m, original, copies, used
+
+
+def test_storage_capacity_is_copied():
+    """storage=True (capacity_copies_storage: true): the storage limits use per-period copies."""
+    m, original, copies, used = _storage_limits(storage=True)
+    for limits in used.values():
+        assert not np.isin(original, limits).any()
+        assert np.isin(limits, copies).any()
+    equality = m.constraints[f"{NAME}-equality"].vars.to_numpy()
+    assert np.isin(original, equality[:, 1]).all()
+
+
+@pytest.mark.parametrize("storage", [None, False])
+def test_storage_capacity_is_not_copied_by_default(storage):
+    """By default (capacity_copies_storage: false) the storage limits keep the original column."""
+    m, original, copies, used = _storage_limits(storage=storage)
+    for limits in used.values():
+        assert np.isin(original, limits).all()
+        assert not np.isin(limits, copies).any()
     # the copies of the other capacities stay
     equality = m.constraints[f"{NAME}-equality"].vars.to_numpy()
     assert not np.isin(equality[:, 1], original).any()

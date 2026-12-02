@@ -17,14 +17,19 @@ nonzeros (``AA'`` from 1.6e8 to 3.8e7). Constraints
 without a snapshot dimension (policy targets, ll limits) and the objective keep the original
 variable. Apply it last in ``extra_functionality``, after every constraint has been added.
 
-Storage capacities are not copied (:data:`UNCOPIED`). With copies of ``StorageUnit-p_nom``
-the barrier lost primal feasibility in the 2040 horizon of the myopic 3072-bus test (primal
-residual back up to ~0.5 after ~100 iterations, sub-optimal termination with a gap of
-3e-3; the state-of-charge limits and the copy equalities of new batteries carried the
-largest violations); without them it converged in as many iterations. Their columns are
-short anyway (a few rows per snapshot of one unit), so leaving them out barely grows the
-factor (1.17e8 to 1.24e8 nonzeros there). ``Store-e_nom`` has the same structure and is left
-out with them.
+Storage capacities (:data:`STORAGE`) are copied only with ``storage=True``
+(``solving.options.capacity_copies_storage``, default false). An uncopied ``StorageUnit-p_nom``
+enters four rows per snapshot of its unit (dispatch, store and state-of-charge limits, and the
+ERM credit of opts.reserves), ~480 nonzeros over 120 snapshots, which Gurobi's barrier may
+treat as a dense column (``GURO_PAR_BARDENSETHRESH``); copied, each column has ~48 nonzeros.
+But copied storage capacities change where the barrier (without crossover) ends up: each copy
+adds a barrier term for the same capacity, which pushes it off zero. In the myopic 3072-county
+quick test (2030 and 2040), the 2030 solve then left new 4-hour batteries at all 3072 buses
+(2894 of them between 0.01 and 1 MW, against 378 uncopied, at the same total). Carried into
+2040, their dispatch columns survived presolve (250k more columns), and two of the three 2040
+solves ended sub-optimal (primal residual ~1, gap 6e-3 to 9e-3); uncopied, every solve was
+optimal and the six solves took 1304 s against 1653 s. ``Store-e_nom`` has the same structure
+and follows the same switch.
 """
 
 import logging
@@ -40,12 +45,17 @@ logger = logging.getLogger(__name__)
 
 NAME = "CapacityCopy"
 SNAPSHOT = "snapshot"
-# storage capacities keep their single column (see the module docstring)
-UNCOPIED = ("StorageUnit-p_nom", "Store-e_nom", "objective_constant")
+# never copied
+UNCOPIED = ("objective_constant",)
+# storage capacities, copied unless storage=False (see the module docstring)
+STORAGE = ("StorageUnit-p_nom", "Store-e_nom")
 
 
-def add_capacity_copies(n, snapshots) -> None:
-    """Give every representative period its own copy of the capacity variables (see module docstring)."""
+def add_capacity_copies(n, snapshots, storage: bool = False) -> None:
+    """Give every representative period its own copy of the capacity variables (see module docstring).
+
+    ``storage=True`` copies the storage capacities (:data:`STORAGE`) as well.
+    """
     blocks = block_ids(n, snapshots)
     if blocks is None or len(np.unique(blocks)) < 2:
         logger.info("Capacity copies need at least two representative periods; skipped.")
@@ -53,10 +63,11 @@ def add_capacity_copies(n, snapshots) -> None:
     m = n.model
     model_sns = pd.Index(n.optimize._window.subset(snapshots).model_index)
     n_labels = int(m._xCounter)
+    uncopied = UNCOPIED if storage else UNCOPIED + STORAGE
 
     capacity = np.zeros(n_labels, dtype=bool)
     for name, var in m.variables.items():
-        if SNAPSHOT in var.dims or name in UNCOPIED:
+        if SNAPSHOT in var.dims or name in uncopied:
             continue
         labels = var.labels.values.ravel()
         capacity[labels[labels >= 0]] = True
