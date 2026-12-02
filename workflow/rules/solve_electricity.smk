@@ -19,6 +19,8 @@ rule solve_network:
     params:
         solving=config_provider("solving"),
         foresight=config_provider("foresight"),
+        # KVL cycle bases, shared by every case on the same topology (see configure_cycle_basis)
+        cycle_basis_cache=SHARED_RESOURCES + "cycle_basis/",
     input:
         unpack(line_upgrade_files),
         network=CASE_NETWORKS

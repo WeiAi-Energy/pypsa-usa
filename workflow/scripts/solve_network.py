@@ -741,22 +741,31 @@ def finish_myopic_records(n: pypsa.Network, records: dict, logs: dict) -> None:
 CYCLE_BASIS_TIME_BUDGET = 100.0
 
 
-def configure_cycle_basis(n: pypsa.Network, cf_solving: dict) -> None:
+def configure_cycle_basis(n: pypsa.Network, cf_solving: dict, cache_dir: str | None = None) -> None:
     """
-    Set the time budget of pypsa-bill's cycle basis search for ``n``.
+    Set the time budget and the disk cache of pypsa-bill's cycle basis search for ``n``.
 
     The search shortens the cycles of the voltage law, which keeps the barrier factor
     sparse; on the 3072-county network the Eastern Interconnection takes ~270 s of the
-    default 300 s. A smaller budget returns the best basis found so far. Stock PyPSA has
-    no such search, and the setting is ignored.
+    default 300 s. A smaller budget returns the best basis found so far, and so does a
+    search that runs out of time: then the basis depends on the speed of the machine, and
+    two runs (or two cases) get different, equivalent voltage law rows, which changes the
+    barrier's path (up to ~10% of its work on the 3072-county quick test) and the
+    degenerate parts of the solution. With ``cache_dir`` the first search on a topology
+    is written there and every later run on it reads that basis back, without searching.
+    Stock PyPSA has no such search, and the settings are ignored.
     """
     try:
         from pypsa.cycle_basis import CycleBasisConfig, configure_network
     except ImportError:
         return
     budget = float(cf_solving.get("cycle_basis_time_budget", CYCLE_BASIS_TIME_BUDGET))
-    configure_network(n, CycleBasisConfig(time_budget=budget))
-    logger.info(f"Cycle basis search: at most {budget:g} s per sub-network.")
+    try:
+        config = CycleBasisConfig(time_budget=budget, cache_dir=cache_dir)
+    except TypeError:  # a pypsa-bill without the disk cache
+        config = CycleBasisConfig(time_budget=budget)
+    configure_network(n, config)
+    logger.info(f"Cycle basis search: at most {budget:g} s per sub-network; cache {cache_dir}.")
 
 
 def solve_network(n, config, solving, opts="", **kwargs):
@@ -808,7 +817,9 @@ def solve_network(n, config, solving, opts="", **kwargs):
     n.config = config
     n.opts = opts
 
-    configure_cycle_basis(n, cf_solving)
+    # only a path from the rule: tests that mock snakemake would get a mock attribute here
+    cache_dir = getattr(getattr(globals().get("snakemake"), "params", None), "cycle_basis_cache", None)
+    configure_cycle_basis(n, cf_solving, cache_dir=cache_dir if isinstance(cache_dir, str) else None)
 
     # pypsa-bill: AC lines and AC/DC links get one capacity per investment period in a
     # perfect-foresight solve over several periods
