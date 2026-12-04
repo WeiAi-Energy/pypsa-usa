@@ -607,6 +607,7 @@ properties:
           capacity_tolerance: {type: number, minimum: 0}
           capacity_copies: {type: boolean}
           capacity_copies_storage: {type: boolean}
+          merge_fixed_assets: {type: boolean}
           transmission_losses: {type: integer}
           linearized_unit_commitment: {type: boolean}
           horizon: {type: integer}

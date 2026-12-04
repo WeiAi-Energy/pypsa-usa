@@ -595,6 +595,7 @@ solving:
     # capacity_tolerance: 1.e-3            # OPTIONAL: MW; the final solve fixes branches less than this above their minimum at it, and zeroes smaller uprates
     capacity_copies: true                  # with representative periods: one copy of each capacity variable per period, a ~1/4 barrier factor (sets Gurobi Aggregate=0)
     capacity_copies_storage: false         # copy the storage capacities as well (removes their dense barrier columns, but spreads new storage thinly over every bus; see opts/capacity_copies.py)
+    merge_fixed_assets: true               # myopic: solve the fixed assets of one bus whose dispatch parameters are all equal (e.g. earlier vintages of a site) as one, split back by capacity after each horizon; see opts/merge_fixed.py
     transmission_losses: 0                # 0 = no losses; N = N-piecewise quadratic loss approximation
     linearized_unit_commitment: true       # LP relaxation of UC binaries
     horizon: 8760                          # rolling-horizon window length (hours)

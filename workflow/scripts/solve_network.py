@@ -49,6 +49,7 @@ from opts.line_upgrades import (
     correct_iterated_objective,
     store_line_upgrades,
 )
+from opts.merge_fixed import merge_fixed_assets, split_merged_assets
 from opts.policy import (
     add_regional_co2limit,
     add_RPS_constraints,
@@ -825,6 +826,13 @@ def solve_network(n, config, solving, opts="", **kwargs):
         skip_iterations = True
         logger.info("No expandable lines found. Skipping iterative solving.")
 
+    # identical fixed assets of one bus solved as one in each myopic horizon (opts.merge_fixed);
+    # a rolling horizon links each window to the dispatch of the one before by asset
+    merge_fixed = bool(cf_solving.get("merge_fixed_assets", True))
+    if merge_fixed and foresight == "myopic" and rolling_horizon:
+        logger.info("merge_fixed_assets does not act with a rolling horizon.")
+    merge_fixed = merge_fixed and foresight == "myopic" and not rolling_horizon
+
     # add to network for additional_constraints
     n.config = config
     n.opts = opts
@@ -856,6 +864,9 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 if "TCT" in opts:
                     apply_forced_retirements(n, planning_horizon, config)
 
+                # after the forced retirements, which the members keep when they are put back
+                merged = merge_fixed_assets(n, planning_horizon, sns_horizon, config, opts) if merge_fixed else None
+
                 # a later horizon's transmission expansion starts from the impedances and
                 # SSSC ratings of the last one, whose build its lines keep (s_nom_min)
                 if hasattr(n, "iteration_log"):
@@ -872,8 +883,12 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 except RuntimeError:
                     # keep the state the horizon failed in (what earlier horizons built,
                     # the carried minima) for analysis without solving them again
+                    split_merged_assets(n, merged, solved=False)
                     export_failed_horizon(n, planning_horizon)
                     raise
+                # the members back with their share of the merged dispatch, before anything
+                # reads the components (the duals stored below come from the model)
+                split_merged_assets(n, merged)
                 # n.model is replaced by the next horizon's, so store this horizon's duals now
                 if "ERM" in opts:
                     store_ERM_duals(n, sns_horizon)
@@ -886,6 +901,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
                     lines_fixed=not (rolling_horizon or skip_iterations),
                 )
                 records[planning_horizon] = record_myopic_horizon(n, status, condition, adjustment)
+                if merged is not None and merged.merged:
+                    records[planning_horizon]["merged_assets"] = merged.summary()
                 logs[planning_horizon] = getattr(n, "iteration_log", None)
                 store_period_transmission_capacity(n, [planning_horizon])
                 # the next horizon starts from the reconductoring, DLR and new build so far
