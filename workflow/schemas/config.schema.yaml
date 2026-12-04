@@ -605,6 +605,7 @@ properties:
           proximal_ceiling: {type: number, minimum: 0}
           sensitivity_tolerance: {type: number, minimum: 0, exclusiveMaximum: 1}
           capacity_tolerance: {type: number, minimum: 0}
+          final_capacity_box: {type: number, minimum: 0}
           capacity_copies: {type: boolean}
           capacity_copies_storage: {type: boolean}
           merge_fixed_assets: {type: boolean}

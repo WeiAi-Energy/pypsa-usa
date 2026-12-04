@@ -293,6 +293,7 @@ ITERATION_OPTIONS = (
     "proximal_ceiling",
     "sensitivity_tolerance",
     "capacity_tolerance",
+    "final_capacity_box",
 )
 
 
@@ -337,8 +338,10 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=Fal
             diagnose_infeasibility(n)
             raise
         # the final solve's lines were charged at capital_cost, their uprate included;
-        # charge the uprate at its reconductoring cost
-        correct_iterated_objective(n, kwargs.get("snapshots"))
+        # charge the uprate at its reconductoring cost. A boxed final solve (final_capacity_box)
+        # keeps the lines extendable and charges them as the iterations do.
+        if getattr(n, "final_solve", "fixed") != "boxed":
+            correct_iterated_objective(n, kwargs.get("snapshots"))
 
     if status != "ok" and not rolling_horizon:
         logger.warning(
@@ -575,7 +578,7 @@ def freeze_prior_periods(n: pypsa.Network, prior_period: int):
         retirable = prior & economically_retirable(n, c)
 
         # lock in the optimized capacity from the prior period as the starting point
-        # for the next period — without this, p_nom still holds the pre-solve value
+        # for the next period 鈥?without this, p_nom still holds the pre-solve value
         # (e.g. 0 for a new-build), so the next period's dispatch constraints would
         # see the wrong installed capacity. A capacity below CARRY_TOLERANCE is what a
         # barrier solve without crossover leaves on an asset it does not build (~1e-6 MW),
@@ -898,7 +901,7 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 adjustment = objective_to_cost_table(
                     n,
                     planning_horizon,
-                    lines_fixed=not (rolling_horizon or skip_iterations),
+                    lines_fixed=not (rolling_horizon or skip_iterations or getattr(n, "final_solve", "fixed") == "boxed"),
                 )
                 records[planning_horizon] = record_myopic_horizon(n, status, condition, adjustment)
                 if merged is not None and merged.merged:

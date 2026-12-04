@@ -88,17 +88,20 @@ def network() -> pypsa.Network:
     return n
 
 
-def solve_perfect(n):
+def solve_perfect(n, boxed=False):
     config = {
         "electricity": {},
         "model_topology": {},
         "solving": {"options": {}},
         "lines": {"N1_derate": N1},
     }
+    # fp fixes the lines in the final solve; slp boxes them (without the proximal term,
+    # whose QP HiGHS does not solve reliably)
+    method = {"iteration_method": "slp", "proximal_weight": 0.0} if boxed else {"iteration_method": "fp"}
     solving = {
         "solver": {"name": "highs", "options": None},
         "solver_options": {},
-        "options": {"skip_iterations": False, "iteration_method": "fp", "max_iterations": 3},
+        "options": {"skip_iterations": False, "max_iterations": 3, **method},
     }
     mock = MagicMock()
     mock.params.foresight = "perfect"
@@ -106,12 +109,14 @@ def solve_perfect(n):
         return sn_module.solve_network(n, config=config, solving=solving, opts=[])
 
 
-@pytest.fixture(scope="module")
-def solved():
+# the final solve of the iterative expansion with the lines fixed, and boxed (final_capacity_box)
+@pytest.fixture(scope="module", params=[False, True], ids=["fixed", "boxed"])
+def solved(request):
     n = network()
     classes, per_line, hourly = upgrade_data(n, reconductor_cost=20.0, dlr_cost=5.0, dlr_new_cost=1.0, uprate=20.0)
     attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=True)
-    solve_perfect(n)
+    solve_perfect(n, boxed=request.param)
+    assert n.final_solve == ("boxed" if request.param else "fixed")
     return n
 
 
@@ -123,7 +128,15 @@ def cost(costs, period, cost_type, technology):
 def test_costs_in_the_objective_sum_to_it(solved):
     costs = system_costs(solved)
     total = costs.loc[costs.in_objective.astype(bool), "discounted_cost"].sum()
-    assert total == pytest.approx(solved.objective, rel=1e-6)
+    expected = solved.objective
+    if solved.final_solve == "boxed":
+        # as with skip_iterations, the boxed final solve charges the extendable lines and DC
+        # links on all their capacity, which the table does not count
+        lines = solved.lines[solved.lines.s_nom_extendable]
+        links = solved.links[solved.links.p_nom_extendable & (solved.links.carrier == "DC")]
+        existing = (lines.capital_cost * lines.s_nom_min).sum() + (links.capital_cost * links.p_nom_min).sum()
+        expected -= existing * solved.investment_period_weightings.objective.sum()
+    assert total == pytest.approx(expected, rel=1e-6)
 
 
 def test_discounting_and_period_lengths(solved):
