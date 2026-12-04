@@ -91,14 +91,20 @@ REEDS_SOLAR_INVERTER_LOADING_RATIO = 1.34
 #: when the technology config sets no depth bound.
 REEDS_DEFAULT_FLOATING_DEPTH_M = 60.0
 
-#: Interconnection cost column of the ReEDS interconnection tables per
-#: technology (spur line + point of interconnection + network reinforcement).
-#: Offshore takes the radial export option, which assumes no meshed offshore grid.
-REEDS_INTERCONNECTION_COST_FIELD = {
-    "onwind": "cost_total_trans_usd_per_mw",
-    "solar": "cost_total_trans_usd_per_mw",
-    "offwind": "cost_total_trans_usd_per_mw|radial",
-    "offwind_floating": "cost_total_trans_usd_per_mw|radial",
+#: Columns of the ReEDS interconnection tables summed into the per-site
+#: interconnection cost: spur line + point of interconnection, and offshore the
+#: radial export cable (no meshed offshore grid). Network reinforcement
+#: (``cost_reinforcement_usd_per_mw``, part of ``cost_total_trans_usd_per_mw``) is
+#: left out: it prices upgrades of the existing network from the POI to a load
+#: node, and the model's own lines carry that path. ReEDS drops it on the same
+#: grounds in single-county zones (``drop_single_county_reinforcement_cost`` in
+#: ``reeds/io.py``). On the county HIFLD network about 96 % of the reinforcement
+#: cost lies on paths that leave the site's county bus.
+REEDS_INTERCONNECTION_COST_FIELDS = {
+    "onwind": ["cost_spur_usd_per_mw", "cost_poi_usd_per_mw"],
+    "solar": ["cost_spur_usd_per_mw", "cost_poi_usd_per_mw"],
+    "offwind": ["cost_spur_usd_per_mw", "cost_poi_usd_per_mw", "cost_export_usd_per_mw|radial"],
+    "offwind_floating": ["cost_spur_usd_per_mw", "cost_poi_usd_per_mw", "cost_export_usd_per_mw|radial"],
 }
 
 #: Profile variable and Generator column holding the ReEDS interconnection cost of

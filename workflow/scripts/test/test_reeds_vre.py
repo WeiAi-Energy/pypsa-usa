@@ -267,6 +267,25 @@ def test_shipped_interconnection_tables_convert_dollar_year(tech):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("tech", ["onwind", "offwind"])
+def test_interconnection_cost_leaves_out_network_reinforcement(tech):
+    """Spur + POI (+ radial export offshore): the total minus reinforcement, as ReEDS does in county zones."""
+    kind = "offshore" if tech.startswith("offwind") else "land"
+    path = REPO_COSTS / f"interconnection_{kind}.h5"
+    total_field = "cost_total_trans_usd_per_mw|radial" if kind == "offshore" else "cost_total_trans_usd_per_mw"
+    with tables.open_file(path, "r") as h5:
+        gids = h5.get_node("/data/sc_point_gid")[:].astype(np.int64)
+        total = h5.get_node(f"/data/{total_field}")[:].astype(float)
+        reinforcement = h5.get_node("/data/cost_reinforcement_usd_per_mw")[:].astype(float)
+    expected = pd.Series(total - reinforcement, index=pd.Index(gids, name="sc_point_gid"))
+
+    out = load_interconnection_costs(str(path), tech, dollar_year=2023)["interconnection_cost"]
+
+    pd.testing.assert_series_equal(out, expected, check_names=False, atol=1.0, rtol=0)
+    assert (reinforcement > 0).any()  # the check has something to leave out
+
+
+@pytest.mark.fast
 def test_interconnection_replaces_atb_grid_connection_only():
     costs = _costs()
     annuity = calculate_annuity(30, costs.at["onwind", "wacc_real"])

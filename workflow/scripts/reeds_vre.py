@@ -17,9 +17,10 @@ Data
 * ``cf_<tech>_<access>.h5``: one ``cf_profile_<year>`` block per weather year,
   uint16 scaled by 1e4, columns keyed by ``/columns`` (``sc_point_gid``), and a
   matching ``time_index_<year>`` block of timestamps.
-* ``interconnection_{land,offshore}.h5``: per-site spur line, POI and network
-  reinforcement cost (``cost_total_trans_usd_per_mw``) with its dollar year in the
-  ``/data`` group attributes.
+* ``interconnection_{land,offshore}.h5``: per-site spur line, POI, network
+  reinforcement and (offshore) export cable cost with its dollar year in the
+  ``/data`` group attributes. The model takes spur + POI (+ radial export);
+  see ``constants.REEDS_INTERCONNECTION_COST_FIELDS``.
 
 Time axis
 ---------
@@ -50,7 +51,7 @@ from constants import (
     HOURS_PER_YEAR,
     REEDS_CF_SCALE,
     REEDS_DEFAULT_FLOATING_DEPTH_M,
-    REEDS_INTERCONNECTION_COST_FIELD,
+    REEDS_INTERCONNECTION_COST_FIELDS,
     REEDS_SOLAR_INVERTER_LOADING_RATIO,
 )
 
@@ -91,21 +92,22 @@ def load_interconnection_costs(path: str, tech: str, dollar_year: int) -> pd.Dat
     """Per-site interconnection capital cost in USD/MW of ``dollar_year``.
 
     Returns a frame indexed by ``sc_point_gid`` with ``interconnection_cost``
-    (spur line + POI + network reinforcement, overnight) and ``dist_spur_km``.
+    (the sum of :data:`REEDS_INTERCONNECTION_COST_FIELDS`: spur line + POI, plus
+    the radial export cable offshore; overnight) and ``dist_spur_km``.
     The table's own dollar year is read from its ``/data`` attributes, so a
     re-published table in other dollars cannot slip through unconverted.
     """
     import tables
     from money import to_dollars
 
-    field = REEDS_INTERCONNECTION_COST_FIELD[tech]
+    fields = REEDS_INTERCONNECTION_COST_FIELDS[tech]
     with tables.open_file(path, "r") as h5:
         attrs = h5.get_node("/data")._v_attrs
         if "dollaryear" not in attrs._f_list():
             raise ValueError(f"{path} does not state its dollar year (/data attribute 'dollaryear').")
         table_year = int(attrs["dollaryear"])
         gids = h5.get_node("/data/sc_point_gid")[:].astype(np.int64)
-        cost = h5.get_node(f"/data/{field}")[:].astype(float)
+        cost = sum(h5.get_node(f"/data/{field}")[:].astype(float) for field in fields)
         spur = h5.get_node("/data/dist_spur_km")[:].astype(float)
     costs = pd.DataFrame(
         {
@@ -117,7 +119,7 @@ def load_interconnection_costs(path: str, tech: str, dollar_year: int) -> pd.Dat
     logger.info(
         "ReEDS %s interconnection cost (%s, %d USD -> %d USD): median %.0f USD/MW.",
         tech,
-        field,
+        " + ".join(fields),
         table_year,
         int(dollar_year),
         costs["interconnection_cost"].median(),

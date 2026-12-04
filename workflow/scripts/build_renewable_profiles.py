@@ -835,7 +835,7 @@ if __name__ == "__main__":
             attrs={
                 "units": "USD/MW (overnight)",
                 "dollar_year": int(snakemake.params.dollar_year),
-                "source": "ReEDS cost_total_trans_usd_per_mw, capacity-weighted per bus",
+                "source": "ReEDS spur + POI (+ radial export offshore), capacity-weighted per bus",
             },
         )
         priced = np.isfinite(ds[RENEWABLE_INTERCONNECTION_COL].values)

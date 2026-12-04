@@ -18,9 +18,10 @@ checked on 2026-11-19) and on `main` at that date.
 - `interconnection_{land,offshore}.h5`: one row per reV supply-curve site (`sc_point_gid`) with
   its spur-line, point-of-interconnection and network-reinforcement costs in USD/MW and their
   distances; the offshore table adds the export cable, radial and meshed. Their dollar year
-  (2023) is the `dollaryear` attribute of the `/data` group. `scripts/reeds_vre.py` reads
-  `cost_total_trans_usd_per_mw` (land) and `cost_total_trans_usd_per_mw|radial` (offshore) and
-  converts them to `costs: dollar_year`.
+  (2023) is the `dollaryear` attribute of the `/data` group. `scripts/reeds_vre.py` sums
+  `cost_spur_usd_per_mw` and `cost_poi_usd_per_mw` (plus `cost_export_usd_per_mw|radial` offshore)
+  and converts them to `costs: dollar_year`. Network reinforcement is left out: the model's own
+  lines carry the path it prices, and ReEDS drops it in single-county zones for that reason.
 
 To update them, take the files from a newer ReEDS release (the `.h5` files with
 `git lfs pull --include "inputs/supply_curve/interconnection_*.h5"`), replace them here, update

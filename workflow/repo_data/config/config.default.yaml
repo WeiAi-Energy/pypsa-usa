@@ -451,7 +451,8 @@ costs:
   regional_multipliers:
     enable: true
     # Wind/solar (incl. offshore) take the ReEDS per-site interconnection cost
-    # (spur line + POI + network reinforcement; offshore radial export), capacity-
+    # (spur line + POI; offshore + radial export; network reinforcement left out
+    # because the model's lines carry it, as ReEDS does in county zones), capacity-
     # weighted per bus, in place of the ATB's uniform grid-connection cost; those
     # carriers then skip the EIA state multiplier. Works with every
     # renewable.dataset; needs enable: true.
