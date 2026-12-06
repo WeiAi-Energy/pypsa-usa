@@ -475,32 +475,51 @@ def county_multiplier_table(reg_cap_diff: pd.DataFrame, column_to_tech: dict[str
 
 
 def assign_bus_counties(buses: pd.DataFrame, county_shapes_path: str, valid_counties=None) -> pd.Series:
-    """Map each bus to a county code (``p`` + FIPS) by geographic proximity.
+    """Map each bus to a county code (``p`` + FIPS).
 
-    A bus inside a county polygon gets that county; one outside every eligible
-    polygon (offshore, or in a county ``valid_counties`` excludes) takes the
-    nearest one. Accepts both the raw census shapefile (bare ``GEOID``) and
-    ``build_shapes``'s ``p``-prefixed ``county_shapes.geojson``.
+    A bus whose ``county`` attribute holds a county code (one of ``valid_counties``
+    when given) keeps it: clustering keeps that attribute only where every member
+    bus lies in the same county, whereas the clustered coordinates can fall in a
+    neighbouring one. Every other bus (no attribute, ``"na"``, a code
+    ``valid_counties`` excludes) is mapped by geography: inside a county polygon it
+    gets that county, outside every eligible polygon (offshore) the nearest one.
+    Accepts both the raw census shapefile (bare ``GEOID``) and ``build_shapes``'s
+    ``p``-prefixed ``county_shapes.geojson``.
     """
     import geopandas as gpd
+
+    valid = None if valid_counties is None else set(valid_counties)
+    result = pd.Series(np.nan, index=buses.index, dtype=object)
+    if "county" in buses.columns:
+        attr = buses["county"].astype("string").str.strip()
+        attr = attr.where(attr.str.startswith("p"), "p" + attr.str.zfill(5))
+        usable = attr.str.fullmatch(r"p\d{5}").fillna(False).astype(bool)
+        if valid is not None:
+            usable &= attr.isin(valid)
+        result[usable] = attr[usable].astype(object)
+
+    todo = result.index[result.isna()]
+    if todo.empty:
+        return result
 
     counties = gpd.read_file(county_shapes_path)
     geoid = counties["GEOID"].astype(str)
     counties["r"] = geoid.where(geoid.str.startswith("p"), "p" + geoid)
 
-    if valid_counties is not None:
-        counties = counties[counties["r"].isin(set(valid_counties))]
+    if valid is not None:
+        counties = counties[counties["r"].isin(valid)]
     if counties.empty:
         raise ValueError("No county polygons remain after filtering.")
 
     points = gpd.GeoDataFrame(
-        index=buses.index,
-        geometry=gpd.points_from_xy(buses["x"].astype(float), buses["y"].astype(float)),
+        index=todo,
+        geometry=gpd.points_from_xy(buses.loc[todo, "x"].astype(float), buses.loc[todo, "y"].astype(float)),
         crs="EPSG:4326",
     ).to_crs(EQUAL_AREA_CRS)
     joined = gpd.sjoin_nearest(points, counties[["r", "geometry"]].to_crs(EQUAL_AREA_CRS), how="left")
     # sjoin_nearest emits one row per tied polygon; collapse deterministically.
-    return joined.groupby(level=0)["r"].first().reindex(buses.index)
+    result[todo] = joined.groupby(level=0)["r"].first().reindex(todo).astype(object)
+    return result
 
 
 def bus_multiplier_table(buses: pd.DataFrame, county_table: pd.DataFrame, county_shapes_path: str) -> pd.DataFrame:

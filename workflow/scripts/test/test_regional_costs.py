@@ -29,6 +29,7 @@ from regional_cost import (
     REFERENCE_VOLTAGE_KV,
     TransmissionCostModel,
     assign_branch_capex,
+    assign_bus_counties,
     build_bus_multipliers,
     carrier_capital_charge_rate,
     carrier_multiplier,
@@ -315,6 +316,46 @@ def test_empty_column_to_tech_means_no_multipliers(base_network, column_to_tech)
     # every carrier then keeps its uniform cost
     assert apply_regional_multipliers(base_network, _gas_costs(), None) == set()
     assert REGIONAL_MULTIPLIER_COL not in base_network.generators
+
+
+@pytest.mark.fast
+def test_bus_county_attribute_wins_over_the_coordinates(tmp_path):
+    """The bus's own county is kept; geography only fills in missing or unusable codes."""
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    shapes = tmp_path / "counties.geojson"
+    gpd.GeoDataFrame(
+        {"GEOID": ["01001", "01003"]},
+        geometry=[box(-90, 30, -89, 31), box(-89, 30, -88, 31)],
+        crs="EPSG:4326",
+    ).to_file(shapes, driver="GeoJSON")
+    buses = pd.DataFrame(
+        {
+            "x": [-88.5, -88.5, -89.5, -88.5, -89.5],
+            "y": [30.5] * 5,
+            # own county across the border, "na", a code the table lacks, bare FIPS, missing
+            "county": ["p01001", "na", "p01099", "1003", None],
+        },
+        index=["across", "na", "unknown", "bare", "missing"],
+    )
+    got = assign_bus_counties(buses, str(shapes), valid_counties=["p01001", "p01003"])
+    assert got.to_dict() == {
+        "across": "p01001",
+        "na": "p01003",
+        "unknown": "p01001",
+        "bare": "p01003",
+        "missing": "p01001",
+    }
+    # without the attribute every bus is placed by its coordinates
+    geo = assign_bus_counties(buses.drop(columns="county"), str(shapes))
+    assert geo.to_dict() == {
+        "across": "p01003",
+        "na": "p01003",
+        "unknown": "p01001",
+        "bare": "p01003",
+        "missing": "p01001",
+    }
 
 
 @pytest.mark.fast
