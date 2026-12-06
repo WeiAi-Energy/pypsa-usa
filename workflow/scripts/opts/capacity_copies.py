@@ -17,19 +17,27 @@ nonzeros (``AA'`` from 1.6e8 to 3.8e7). Constraints
 without a snapshot dimension (policy targets, ll limits) and the objective keep the original
 variable. Apply it last in ``extra_functionality``, after every constraint has been added.
 
-Storage capacities (:data:`STORAGE`) are copied only with ``storage=True``
-(``solving.options.capacity_copies_storage``, default false). An uncopied ``StorageUnit-p_nom``
+Storage capacities (:data:`STORAGE`) are copied unless ``storage=False``
+(``solving.options.capacity_copies_storage``, default true). An uncopied ``StorageUnit-p_nom``
 enters four rows per snapshot of its unit (dispatch, store and state-of-charge limits, and the
-ERM credit of opts.reserves), ~480 nonzeros over 120 snapshots, which Gurobi's barrier may
-treat as a dense column (``GURO_PAR_BARDENSETHRESH``); copied, each column has ~48 nonzeros.
-But copied storage capacities change where the barrier (without crossover) ends up: each copy
-adds a barrier term for the same capacity, which pushes it off zero. In the myopic 3072-county
-quick test (2030 and 2040), the 2030 solve then left new 4-hour batteries at all 3072 buses
-(2894 of them between 0.01 and 1 MW, against 378 uncopied, at the same total). Carried into
-2040, their dispatch columns survived presolve (250k more columns), and two of the three 2040
-solves ended sub-optimal (primal residual ~1, gap 6e-3 to 9e-3); uncopied, every solve was
-optimal and the six solves took 1304 s against 1653 s. ``Store-e_nom`` has the same structure
-and follows the same switch.
+ERM credit of opts.reserves), ~480 nonzeros over 120 snapshots, which Gurobi's barrier treats
+as a dense column once that exceeds ``GURO_PAR_BARDENSETHRESH``; copied, each column has ~48
+nonzeros. The dense-column correction is what limits the barrier's accuracy then. On the
+Western part of the 3072-county network with 120 snapshots per horizon (7 + 3 representative
+days at 2 h, 1188 extendable batteries, ``ll`` vopt, myopic 2030/2035/2040, threshold 200,
+Gurobi's default tolerances), uncopied, two of the nine solves ended sub-optimal (the 2030
+iteration 2 and final solves, primal residual stuck at 1.4e-2 and 4.9e-2), the final solves
+reported dual violations of 25 to 1.5e3, and they left 392/325/127 new batteries between 0.01
+and 1 MW; copied, every solve was optimal with dual violations below 0.2, 0/4/4 such batteries
+at the same total, and 18 % less barrier work (3895 s against 4698 s). A higher threshold
+(1000) avoids the dense columns too, but at ~1.5 times the factor.
+
+The earlier default (false) came from the 24-snapshot 3072-county quick test, where an
+uncopied storage column has only ~96 nonzeros and is not treated as dense: there the copies
+left new 4-hour batteries at all 3072 buses in 2030 (2894 of them between 0.01 and 1 MW,
+against 378 uncopied) and two of the three 2040 solves ended sub-optimal. At that resolution
+``capacity_copies_storage: false`` may still be the better choice. ``Store-e_nom`` has the
+same structure and follows the same switch.
 """
 
 import logging
@@ -51,10 +59,10 @@ UNCOPIED = ("objective_constant",)
 STORAGE = ("StorageUnit-p_nom", "Store-e_nom")
 
 
-def add_capacity_copies(n, snapshots, storage: bool = False) -> None:
+def add_capacity_copies(n, snapshots, storage: bool = True) -> None:
     """Give every representative period its own copy of the capacity variables (see module docstring).
 
-    ``storage=True`` copies the storage capacities (:data:`STORAGE`) as well.
+    ``storage=False`` leaves the storage capacities (:data:`STORAGE`) uncopied.
     """
     blocks = block_ids(n, snapshots)
     if blocks is None or len(np.unique(blocks)) < 2:

@@ -92,9 +92,10 @@ def _storage_limits(storage=None):
     return m, original, copies, used
 
 
-def test_storage_capacity_is_copied():
-    """storage=True (capacity_copies_storage: true): the storage limits use per-period copies."""
-    m, original, copies, used = _storage_limits(storage=True)
+@pytest.mark.parametrize("storage", [None, True])
+def test_storage_capacity_is_copied_by_default(storage):
+    """By default (capacity_copies_storage: true) the storage limits use per-period copies."""
+    m, original, copies, used = _storage_limits(storage=storage)
     for limits in used.values():
         assert not np.isin(original, limits).any()
         assert np.isin(limits, copies).any()
@@ -102,10 +103,9 @@ def test_storage_capacity_is_copied():
     assert np.isin(original, equality[:, 1]).all()
 
 
-@pytest.mark.parametrize("storage", [None, False])
-def test_storage_capacity_is_not_copied_by_default(storage):
-    """By default (capacity_copies_storage: false) the storage limits keep the original column."""
-    m, original, copies, used = _storage_limits(storage=storage)
+def test_storage_capacity_is_not_copied_without_storage():
+    """storage=False (capacity_copies_storage: false): the storage limits keep the original column."""
+    m, original, copies, used = _storage_limits(storage=False)
     for limits in used.values():
         assert np.isin(original, limits).all()
         assert not np.isin(limits, copies).any()

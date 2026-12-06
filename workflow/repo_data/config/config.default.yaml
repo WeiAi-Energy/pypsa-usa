@@ -595,7 +595,7 @@ solving:
     # capacity_tolerance: 1.e-3            # OPTIONAL: MW; the final solve fixes branches less than this above their minimum at it, and zeroes smaller uprates
     # final_capacity_box: 1.0              # OPTIONAL (slp): MW; the final solve boxes line/DC-link capacities within max(this, 0.1 %) of the last iterate (with its proximal term) instead of fixing them; 0 fixes them
     capacity_copies: true                  # with representative periods: one copy of each capacity variable per period, a ~1/4 barrier factor (sets Gurobi Aggregate=0)
-    capacity_copies_storage: false         # copy the storage capacities as well (removes their dense barrier columns, but spreads new storage thinly over every bus; see opts/capacity_copies.py)
+    capacity_copies_storage: true          # copy the storage capacities as well (removes their dense barrier columns; with few snapshots per period, false may do better; see opts/capacity_copies.py)
     merge_fixed_assets: true               # myopic: solve the fixed assets of one bus whose dispatch parameters are all equal (e.g. earlier vintages of a site) as one, split back by capacity after each horizon; see opts/merge_fixed.py
     transmission_losses: 0                # 0 = no losses; N = N-piecewise quadratic loss approximation
     linearized_unit_commitment: true       # LP relaxation of UC binaries
@@ -627,10 +627,8 @@ solving:
       threads: 16
       method: 2                            # 2 = barrier
       crossover: 0                         # 0 = barrier-only solution (no crossover)
-      BarConvTol: 1.e-5
-      OptimalityTol: 1.e-4
-      FeasibilityTol: 1.e-3
-      ScaleFlag: 1                         # 2 (geometric) took 31-43 % more barrier work on the 3072-county quick test
+      # BarConvTol, FeasibilityTol, OptimalityTol: Gurobi's defaults (1e-8, 1e-6, 1e-6)
+      ScaleFlag: 1                        # 2 (geometric) took 31-43 % more barrier work on the 3072-county quick test
       Seed: 123
       AggFill: 0
       PreDual: 0
