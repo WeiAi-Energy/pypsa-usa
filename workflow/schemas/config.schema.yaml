@@ -603,6 +603,7 @@ properties:
           proximal_weight: {type: number, minimum: 0}
           proximal_adaptive: {type: boolean}
           proximal_ceiling: {type: number, minimum: 0}
+          proximal_form: {enum: [pwl, quadratic]}
           sensitivity_tolerance: {type: number, minimum: 0, exclusiveMaximum: 1}
           capacity_tolerance: {type: number, minimum: 0}
           final_capacity_box: {type: number, minimum: 0}

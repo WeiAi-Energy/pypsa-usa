@@ -584,13 +584,14 @@ solving:
     cycle_basis_time_budget: 100           # seconds pypsa-bill's search for short KVL cycles may take per sub-network (pypsa-bill default 300)
     # --- options passed into n.optimize() ---
     track_iterations: false
-    iteration_method: slp                  # fp = fixed point | slp = sequential LP with adaptive proximal term (a QP per iteration; use gurobi)
+    iteration_method: slp                  # fp = fixed point | slp = sequential LP with adaptive proximal term
     msq_threshold: 1.e-2                   # stop once RMS(line capacity step) / mean capacity < this ...
     cost_threshold: 1.e-4                  # ... and the relative system cost change <= this
     max_iterations: 6
     # proximal_weight: 0.5                 # OPTIONAL (slp): initial proximal weight; 0 = linear iterations (HiGHS can solve)
     # proximal_adaptive: true              # OPTIONAL (slp): double the weight when steps reverse
     # proximal_ceiling: 4.0                # OPTIONAL (slp): upper bound of the adaptive weight
+    proximal_form: pwl                     # slp: pwl = piecewise-linear least-squares fit of the squared step (LP iterations) | quadratic = the square (QP iterations; use gurobi)
     # sensitivity_tolerance: 1.e-3         # OPTIONAL (slp): drop line sensitivities below this share of the line's voltage drop
     # capacity_tolerance: 1.e-3            # OPTIONAL: MW; the final solve fixes branches less than this above their minimum at it, and zeroes smaller uprates
     # final_capacity_box: 1.0              # OPTIONAL (slp): MW; the final solve boxes line/DC-link capacities within max(this, 0.1 %) of the last iterate (with its proximal term) instead of fixing them; 0 fixes them

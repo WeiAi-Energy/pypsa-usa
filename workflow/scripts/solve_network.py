@@ -297,6 +297,7 @@ ITERATION_OPTIONS = (
     "proximal_weight",
     "proximal_adaptive",
     "proximal_ceiling",
+    "proximal_form",
     "sensitivity_tolerance",
     "capacity_tolerance",
     "final_capacity_box",
@@ -319,7 +320,7 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=Fal
         status, condition = n.optimize(**kwargs)
     else:
         # pypsa-bill: `iteration_method` is `fp` (fixed point) or `slp` (sequential
-        # LP with an adaptive proximal term, a QP per iteration); the iteration
+        # LP with an adaptive proximal term, see `proximal_form`); the iteration
         # stops once both `msq_threshold` and `cost_threshold` are met
         kwargs["method"] = cf_solving.get("iteration_method", "slp")
         kwargs["track_iterations"] = cf_solving.get("track_iterations", False)
