@@ -57,12 +57,84 @@ SNAPSHOT = "snapshot"
 UNCOPIED = ("objective_constant",)
 # storage capacities, copied unless storage=False (see the module docstring)
 STORAGE = ("StorageUnit-p_nom", "Store-e_nom")
+# capacities whose copies take their original's bounds with bounded=True; the other copies stay
+# free (see add_capacity_copies)
+BOUNDED = ("Generator-p_nom", "StorageUnit-p_nom", "Store-e_nom", "Link-p_nom")
 
 
-def add_capacity_copies(n, snapshots, storage: bool = True) -> None:
+def implied_bounds(m, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Lower and upper bound of each variable label in ``mask``, as the model states them.
+
+    PyPSA puts some capacity limits on the variable (e.g. ``Line-s_nom``) and others in rows
+    of their own (e.g. ``Generator-ext-p_nom-lower``); both count. A row is a bound when it
+    has no snapshot dimension and a single nonzero term. Labels without a bound get -inf/inf.
+    """
+    n_labels = len(mask)
+    lower = np.full(n_labels, -np.inf)
+    upper = np.full(n_labels, np.inf)
+    for name in m.variables:
+        var = m.variables[name]
+        lab = var.labels.values
+        ok = lab >= 0
+        if not ok.any():
+            continue
+        lo = np.broadcast_to(var.lower.values, lab.shape)[ok].astype(float)
+        up = np.broadcast_to(var.upper.values, lab.shape)[ok].astype(float)
+        hit = mask[lab[ok]]
+        np.maximum.at(lower, lab[ok][hit], np.where(np.isnan(lo[hit]), -np.inf, lo[hit]))
+        np.minimum.at(upper, lab[ok][hit], np.where(np.isnan(up[hit]), np.inf, up[hit]))
+    for name in m.constraints:
+        con = m.constraints[name]
+        if SNAPSHOT in con.vars.dims:
+            continue
+        vars_ = con.vars.values
+        coeffs = con.coeffs.values
+        rows = con.labels.values.ravel() >= 0
+        vars_ = vars_.reshape(len(rows), -1)
+        coeffs = coeffs.reshape(len(rows), -1)
+        valid = (vars_ >= 0) & (coeffs != 0)
+        single = rows & (valid.sum(axis=1) == 1)
+        if not single.any():
+            continue
+        col = valid[single].argmax(axis=1)
+        lab = vars_[single][np.arange(single.sum()), col]
+        hit = mask[lab]
+        if not hit.any():
+            continue
+        a = coeffs[single][np.arange(single.sum()), col][hit]
+        lab = lab[hit]
+        rhs = np.broadcast_to(con.rhs.values, con.labels.shape).ravel()[single][hit].astype(float)
+        sign = np.broadcast_to(con.sign.values, con.labels.shape).ravel()[single][hit]
+        b = rhs / a
+        # a x <= rhs: x <= b for a > 0, x >= b for a < 0
+        is_upper = ((sign == "<=") & (a > 0)) | ((sign == ">=") & (a < 0)) | (sign == "=")
+        is_lower = ((sign == ">=") & (a > 0)) | ((sign == "<=") & (a < 0)) | (sign == "=")
+        np.minimum.at(upper, lab[is_upper], b[is_upper])
+        np.maximum.at(lower, lab[is_lower], b[is_lower])
+    return lower, upper
+
+
+def add_capacity_copies(n, snapshots, storage: bool = True, bounded: bool = False) -> None:
     """Give every representative period its own copy of the capacity variables (see module docstring).
 
-    ``storage=False`` leaves the storage capacities (:data:`STORAGE`) uncopied.
+    ``storage=False`` leaves the storage capacities (:data:`STORAGE`) uncopied. ``bounded=True``
+    gives the copies of the generator, storage and link capacities (:data:`BOUNDED`) the bounds
+    their original has in the model (:func:`implied_bounds`) instead of leaving them free; with
+    ``x_k = x`` they cut nothing off. The other copies (line capacities, SSSC capacities, the
+    variables of the line expansion and of the slp linearisation) stay free.
+
+    On a 4 h replica of the 3072-county baaja case (Gurobi barrier without crossover), the free
+    generator and battery copies carried the whole dual violation of the LP solves, and two of
+    four barrier paths of the 2030 solve ended sub-optimal. Each group of copies was bounded on
+    its own and in combinations, on the 2030 LP (two thread counts) and on a 2035 slp QP
+    (proximal term). In both, :data:`BOUNDED` did best: optimal at about half the work of the
+    free LP (902/787 against 1766/2481 work units, sub-optimal) and 11 % less than the free QP
+    (2458 against 2773), with the smallest dual violations. The generator bounds give most of
+    the LP gain, but only with the storage bounds does the dual violation on the copies vanish;
+    either alone left it at 5-65. Bounding the copies of the line expansion (``LineUpgrade-e``,
+    ``-y``, ``Line-sssc_nom``, ``Line-s_nom_relative``) made the QP iterations 13-40 % more
+    expensive and ``LineUpgrade-y`` left the LP sub-optimal; bounding ``Line-s_nom`` or
+    ``LineUpgrade-rho`` as well changed nothing beyond the noise of the barrier path.
     """
     blocks = block_ids(n, snapshots)
     if blocks is None or len(np.unique(blocks)) < 2:
@@ -74,11 +146,14 @@ def add_capacity_copies(n, snapshots, storage: bool = True) -> None:
     uncopied = UNCOPIED if storage else UNCOPIED + STORAGE
 
     capacity = np.zeros(n_labels, dtype=bool)
+    boundable = np.zeros(n_labels, dtype=bool)
     for name, var in m.variables.items():
         if SNAPSHOT in var.dims or name in uncopied:
             continue
         labels = var.labels.values.ravel()
         capacity[labels[labels >= 0]] = True
+        if name in BOUNDED:
+            boundable[labels[labels >= 0]] = True
 
     # pass 1: the (period, variable) pairs of each snapshot-indexed constraint
     found = {}
@@ -108,7 +183,21 @@ def add_capacity_copies(n, snapshots, storage: bool = True) -> None:
     if not len(keys):
         return
 
-    copies = m.add_variables(coords=[pd.RangeIndex(len(keys), name="copy")], name=NAME)
+    coords = [pd.RangeIndex(len(keys), name="copy")]
+    if bounded:
+        lower, upper = implied_bounds(m, boundable)
+        lo, up = lower[label], upper[label]
+        if (lo > up).any():
+            raise ValueError(f"{int((lo > up).sum())} capacity variables have a lower bound above their upper bound.")
+        copies = m.add_variables(
+            lower=xr.DataArray(lo, coords=coords), upper=xr.DataArray(up, coords=coords), coords=coords, name=NAME
+        )
+        logger.info(
+            f"Capacity copies bounded: {np.isfinite(lo).sum():,} lower and {np.isfinite(up).sum():,} upper bounds "
+            f"of {len(keys):,} copies ({int(boundable[label].sum()):,} copies of {', '.join(BOUNDED)})."
+        )
+    else:
+        copies = m.add_variables(coords=coords, name=NAME)
     copy_labels = copies.labels.values
     m.add_constraints(
         LinearExpression(
