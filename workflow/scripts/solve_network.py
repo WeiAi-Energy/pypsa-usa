@@ -47,6 +47,7 @@ from opts.line_upgrades import (
     add_line_upgrade_constraints,
     attach_line_upgrades,
     correct_iterated_objective,
+    reconductoring_cost_per_mw,
     store_line_upgrades,
 )
 from opts.merge_fixed import merge_fixed_assets, split_merged_assets
@@ -333,6 +334,19 @@ def run_optimize(n, rolling_horizon, skip_iterations, cf_solving, warm_start=Fal
         fixed = impedance_fixed_lines(n, kwargs.get("snapshots", n.snapshots))
         if not fixed.empty:
             kwargs["fixed_impedance"] = fixed
+        # the rating of a reconductorable line rises at its reconductoring cost: the
+        # proximal term on the ratings weights its steps with that, not the capital cost
+        rating_cost = reconductoring_cost_per_mw(n)
+        if not rating_cost.empty:
+            kwargs["rating_cost"] = rating_cost
+            ratio = rating_cost / n.lines.capital_cost.reindex(rating_cost.index)
+            ratio = ratio[ratio.notna() & np.isfinite(ratio)]
+            logger.info(
+                "Proximal term on the ratings of %d lines at their reconductoring cost per MW "
+                "of uprate: %s of the capital cost (10/50/90 %%).",
+                len(rating_cost),
+                ", ".join(f"{q:.3g}" for q in ratio.quantile([0.1, 0.5, 0.9])) if len(ratio) else "n/a",
+            )
         try:
             status, condition = n.optimize.optimize_transmission_expansion_iteratively(
                 **kwargs,
@@ -906,7 +920,9 @@ def solve_network(n, config, solving, opts="", **kwargs):
                 adjustment = objective_to_cost_table(
                     n,
                     planning_horizon,
-                    lines_fixed=not (rolling_horizon or skip_iterations or getattr(n, "final_solve", "fixed") == "boxed"),
+                    lines_fixed=not (
+                        rolling_horizon or skip_iterations or getattr(n, "final_solve", "fixed") == "boxed"
+                    ),
                 )
                 records[planning_horizon] = record_myopic_horizon(n, status, condition, adjustment)
                 if merged is not None and merged.merged:

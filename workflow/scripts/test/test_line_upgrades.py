@@ -18,6 +18,7 @@ from opts.line_upgrades import (
     attach_line_upgrades,
     correct_iterated_objective,
     hourly_to_snapshots,
+    reconductoring_cost_per_mw,
     store_line_upgrades,
 )
 
@@ -430,3 +431,34 @@ def test_line_gap_of_new_build_takes_the_gap_tolerance():
     assert line_gap[0] == 0.0
     assert line_gap[1] == pytest.approx(0.3 * 0.2 + 0.7 * 0.1)
     assert (abs(data.line_gap) >= GAP_TOLERANCE).sum() == 1
+
+
+def test_reconductoring_cost_per_mw_of_uprate():
+    """The cost of reconductoring every usable class over the uprate it adds."""
+    n = triangle()
+    classes = pd.DataFrame(
+        {
+            "line": ["ac", "ac", "ac"],
+            "v_nom": [230.0, 345.0, 500.0],
+            "omega": [0.4, 0.4, 0.2],
+            "s_nom_class": [40.0, 40.0, 20.0],
+            "miles": [6.2, 6.2, 6.2],
+            "uprate": [50.0, 50.0, 30.0],
+            "reconductor_cost": [10.0, 30.0, 1e4],
+            "dlr_cost": [1.0, 1.0, 1.0],
+            # the 500 kV class is too long to reconductor
+            "reconductorable": [1.0, 1.0, 0.0],
+        },
+    ).set_index(["line", "v_nom"])
+    per_line = pd.DataFrame({"v_new": [500.0], "kappa": [1.0], "dlr_new_cost": [1e6]}, index=["ac"])
+    hours = pd.date_range(f"{WEATHER_YEAR}-01-01", periods=48, freq="h", name="timestep")
+    hourly = pd.DataFrame(
+        {f"{k}|ac|{v}": x for v in (230, 345, 500) for k, x in (("slr", 1.0), ("gap", GAP))}, index=hours
+    )
+    attach_line_upgrades(n, classes, per_line, hourly, reconductor=True, dlr=False)
+    cost = reconductoring_cost_per_mw(n)
+    assert list(cost.index) == ["ac"]
+    assert cost["ac"] == pytest.approx((10.0 + 30.0) / (50.0 + 50.0))
+    m = triangle()
+    attach_line_upgrades(m, classes, per_line, hourly, reconductor=False, dlr=True)
+    assert reconductoring_cost_per_mw(m).empty

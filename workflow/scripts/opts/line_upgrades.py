@@ -691,6 +691,27 @@ def _add_costs(n, data, variables, names, periods, period_index, reconductorable
     m.add_objective(m.objective.expression + linopy.merge(terms), overwrite=True)
 
 
+def reconductoring_cost_per_mw(n: pypsa.Network) -> pd.Series:
+    """
+    Reconductoring cost of a MW of uprate per line.
+
+    The cost of reconductoring the reconductorable share of every class of the line over
+    the uprate that adds (``sum_v reconductor_cost_v / sum_v W_v``), in the objective's
+    units of the periodized capital cost, which it replaces for the uprate. Lines that
+    cannot be uprated are left out; empty without reconductoring. pypsa-bill's proximal
+    term weights the step of a line's rating with it (``rating_cost``): the rating of a
+    line rises by its uprate at this cost, not at the capital cost of new circuits.
+    """
+    data = getattr(n, "line_upgrades", None)
+    if data is None or not data.reconductor:
+        return pd.Series(dtype=float)
+    usable = (data.uprate > 0) & (data.reconductorable > 0)
+    uprate = data.uprate.where(usable, 0.0).sum("slot").to_pandas()
+    cost = data.reconductor_cost.where(usable, 0.0).sum("slot").to_pandas()
+    per_mw = (cost / uprate).where(uprate > 0).dropna()
+    return per_mw[per_mw.index.isin(n.lines.index)]
+
+
 def correct_iterated_objective(n: pypsa.Network, snapshots=None) -> float:
     """
     Charge the held uprate at its reconductoring cost in the objective of the iterative expansion.
