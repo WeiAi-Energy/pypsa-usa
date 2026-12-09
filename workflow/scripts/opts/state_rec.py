@@ -253,7 +253,9 @@ def rec_links(inputs: RecInputs, year: int, supply: pd.Index) -> tuple[pd.DataFr
     shares (``requirement_shares``).
     """
     shares = requirement_shares(inputs, year)
-    states = set(supply.get_level_values(1)) | set(shares.index)
+    # sorted: iterating a set of strings follows the per-process hash seed, which would order
+    # the REC variables (and so the model's labels) differently in every run
+    states = sorted(set(supply.get_level_values(1)) | set(shares.index))
     rectable = inputs.rectable if inputs.rectable is not None else pd.DataFrame(dtype=int)
 
     def trade(seller, buyer):
