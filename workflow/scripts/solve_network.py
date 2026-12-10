@@ -23,8 +23,10 @@ Additionally, some extra constraints specified in :mod:`solve_network` are added
     based on the rule :mod:`solve_network`.
 """
 
+import functools
 import logging
 import re
+import time
 
 import numpy as np
 import pandas as pd
@@ -287,6 +289,45 @@ def extra_functionality(n, snapshots):
             storage=options.get("capacity_copies_storage", True),
             bounded=options.get("capacity_copies_bounded", True),
         )
+
+
+# seconds between two attempts to reach the Gurobi token server, and in total before giving up
+LICENSE_RETRY_INTERVAL = 60
+LICENSE_RETRY_LIMIT = 3600
+
+
+def retry_gurobi_license() -> None:
+    """
+    Make linopy wait for a Gurobi token server that cannot be reached.
+
+    Every solve opens a new Gurobi environment, so without this a short outage of the
+    server ends a run of many solves. Only the failed connection is retried, with the
+    written model kept; any other error (an expired license, no tokens left) is raised.
+    """
+    import gurobipy
+    from linopy.solvers import Gurobi
+
+    resolve_env = Gurobi._resolve_env
+    if hasattr(resolve_env, "__wrapped__"):  # already done
+        return
+
+    @functools.wraps(resolve_env)
+    def resolve_env_with_retry(self, *args, **kwargs):
+        start = time.monotonic()
+        while True:
+            try:
+                return resolve_env(self, *args, **kwargs)
+            except gurobipy.GurobiError as error:
+                waited = time.monotonic() - start
+                if "failed to connect to token server" not in str(error).lower() or waited >= LICENSE_RETRY_LIMIT:
+                    raise
+                logger.warning(
+                    f"{error} Trying again in {LICENSE_RETRY_INTERVAL} s "
+                    f"({waited:.0f} s of at most {LICENSE_RETRY_LIMIT} s waited).",
+                )
+            time.sleep(LICENSE_RETRY_INTERVAL)
+
+    Gurobi._resolve_env = resolve_env_with_retry
 
 
 # optional `solving.options` passed on to optimize_transmission_expansion_iteratively
@@ -813,6 +854,8 @@ def solve_network(n, config, solving, opts="", **kwargs):
 
     kwargs["solver_options"] = dict(solving["solver_options"][set_of_options]) if set_of_options else {}
     kwargs["solver_name"] = solving["solver"]["name"]
+    if kwargs["solver_name"] == "gurobi":
+        retry_gurobi_license()
     # Gurobi's presolve substitutes the capacity copies back (x_k = x); without aggregation
     # they stay and the barrier factor is about a quarter as large
     if (
