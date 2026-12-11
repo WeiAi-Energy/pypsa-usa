@@ -79,6 +79,7 @@ from opts.sector import (
     add_sector_demand_response_constraints,
     add_water_heater_tank_constraints,
 )
+from opts.small_limits import drop_small_dispatch_limits
 from opts.sssc import add_period_sssc_constraints, store_period_sssc_capacity
 from opts.state_rec import STATE_REC_META_KEY, store_state_rec_results
 from opts.transmission import (
@@ -175,6 +176,9 @@ def extra_functionality(n, snapshots):
 
     # Make snakemake available in function scope if it exists in global scope
     global_snakemake = globals().get("snakemake")
+
+    # Limits of small carried plants in snapshots of low availability: no tiny right-hand sides
+    drop_small_dispatch_limits(n)
 
     # Representative periods: storage cycles within each period, no ramping between periods
     if representative_periods_metadata(n):
