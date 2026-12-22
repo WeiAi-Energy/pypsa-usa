@@ -3,6 +3,27 @@
 
 ## Unreleased
 
+- **`statistics.csv` and `statistics_dissaggregated.csv` take each period's own capacities.**
+  Optimal Capacity, Capacity Factor, Curtailment and Capital Expenditure of generators and
+  storage used the last period's `p_nom_opt` in every period, and Curtailment counted assets
+  not yet built or already retired (in the disaggregated table it was blank for generators).
+  They now read `<attr>_<period>_opt` and the active assets, as lines and links did.
+  `bar_regional_capacity.csv` and the capacity-additions figures take the same capacities.
+
+- **`statistics_dissaggregated.csv` charges reconductoring at its own cost.** The correction
+  of the line capex was skipped in this table, which charged the uprate as new build; it
+  now sums to the line capex of `statistics.csv`.
+
+- **Line capex in the statistics tables is weighted consistently.** PyPSA multiplies capex
+  by the objective weight of the investment period, but the reconductoring and DLR
+  correction was added as an annual cost. It now has the same weight, which lowers the line
+  capex of `statistics.csv`. `transmission_investment.csv` and `system_costs.csv` are
+  unaffected.
+
+- **Capacity figures under myopic foresight.** "Existing" in the capacity-additions figures is
+  the capacity before the solve; it read `p_nom_max`, which each horizon lowers to what it
+  keeps of a plant.
+
 - **`solving: options: noisy_costs` defaults to `false`.** The noise (~1e-2 $/MWh on
   marginal costs) is below what a barrier solve without crossover resolves, so it does not
   break ties between equivalent solutions.

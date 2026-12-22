@@ -50,6 +50,7 @@ from summary import (
     get_node_emissions_timeseries,
     get_tech_emissions_timeseries,
     log_cost_totals,
+    pre_solve_capacity,
     statistics_with_staged_capacities,
     system_costs,
     transmission_investment,
@@ -166,22 +167,6 @@ def stacked_bar_horizons(
 
 
 #### Bar Plots ####
-def _original_p_nom(gens: pd.DataFrame) -> pd.Series:
-    """Return the original installed capacity for a set of existing generators.
-
-    In myopic mode, prepare_brownfield overwrites p_nom with p_nom_opt after each
-    period solve, permanently zeroing out economically retired units. Generators
-    processed by split_retirement_gens carry their original capacity in p_nom_max
-    (set once, never touched by prepare_brownfield), identifiable by 'existing' in
-    their name. All other existing generators are non-extendable so p_nom is stable.
-    """
-    existing_suffix = gens.index.str.contains("existing", case=False)
-    p_nom = gens["p_nom"].copy()
-    if existing_suffix.any():
-        p_nom.loc[existing_suffix] = gens.loc[existing_suffix, "p_nom_max"]
-    return p_nom
-
-
 def _capacity_existing_at_start(n: pypsa.Network) -> tuple[pd.Series, pd.Series]:
     """Capacity that existed at start of first investment period (excludes build in 2030+).
 
@@ -197,14 +182,14 @@ def _capacity_existing_at_start(n: pypsa.Network) -> tuple[pd.Series, pd.Series]
     if first_period is not None:
         gen_mask = n.generators["build_year"].isna() | (n.generators["build_year"] < first_period)
         gens = n.generators.loc[gen_mask]
-        existing_gen = _original_p_nom(gens).groupby(gens["carrier"]).sum().round(0)
+        existing_gen = pre_solve_capacity(gens, "p_nom").groupby(gens["carrier"]).sum().round(0)
         if hasattr(n.storage_units, "build_year") and "build_year" in n.storage_units.columns:
             su_mask = n.storage_units["build_year"].isna() | (n.storage_units["build_year"] < first_period)
             existing_su = n.storage_units.loc[su_mask].groupby("carrier").p_nom.sum().round(0)
         else:
             existing_su = n.storage_units.groupby("carrier").p_nom.sum().round(0)
     else:
-        existing_gen = _original_p_nom(n.generators).groupby(n.generators["carrier"]).sum().round(0)
+        existing_gen = pre_solve_capacity(n.generators, "p_nom").groupby(n.generators["carrier"]).sum().round(0)
         existing_su = n.storage_units.groupby("carrier").p_nom.sum().round(0)
     return existing_gen, existing_su
 
@@ -222,8 +207,8 @@ def plot_capacity_additions_bar(
     existing_capacity = pd.concat([existing_capacity, storage_units])
     existing_capacity.index = existing_capacity.index.map(n.carriers.nice_name)
 
-    optimal_capacity = n.statistics.optimal_capacity()
-    optimal_capacity = optimal_capacity[optimal_capacity.index.get_level_values(0).isin(["Generator", "StorageUnit"])]
+    # each period at that period's capacities
+    optimal_capacity = statistics_with_staged_capacities(n, components=["Generator", "StorageUnit"])["Optimal Capacity"]
     optimal_capacity.index = optimal_capacity.index.droplevel(0)
     optimal_capacity = optimal_capacity.reset_index()
     optimal_capacity = optimal_capacity.rename(columns={"index": "carrier"})
@@ -312,10 +297,15 @@ def get_currently_installed_capacity(n: pypsa.Network) -> pd.DataFrame:
     if first_period is not None:
         gen_mask = n.generators["build_year"].isna() | (n.generators["build_year"] < first_period)
         gens = n.generators.loc[gen_mask]
-        existing_capacity = _original_p_nom(gens).groupby([gens["nerc_reg"], gens["carrier"]]).sum().round(0)
+        existing_capacity = (
+            pre_solve_capacity(gens, "p_nom").groupby([gens["nerc_reg"], gens["carrier"]]).sum().round(0)
+        )
     else:
         existing_capacity = (
-            _original_p_nom(n.generators).groupby([n.generators["nerc_reg"], n.generators["carrier"]]).sum().round(0)
+            pre_solve_capacity(n.generators, "p_nom")
+            .groupby([n.generators["nerc_reg"], n.generators["carrier"]])
+            .sum()
+            .round(0)
         )
     existing_capacity = existing_capacity.to_frame(name="Existing")
     n.storage_units["nerc_reg"] = n.storage_units.bus.map(n.buses.nerc_reg)
@@ -356,8 +346,12 @@ def get_statistics(n, column_name):
     -------
     - pd.DataFrame: Prepared and grouped data
     """
-    df = n.statistics(groupby=["name", "bus", "carrier"]).round(3)
-    df = df.loc[["Generator", "StorageUnit"]]
+    # each period at that period's capacities
+    df = statistics_with_staged_capacities(
+        n,
+        components=["Generator", "StorageUnit"],
+        groupby=["name", "bus", "carrier"],
+    ).round(3)
 
     # Add nerc_region data
     gens = df.loc["Generator"].index.get_level_values(0)
@@ -1328,79 +1322,6 @@ def plot_seasonal_generation(
     plt.close()
 
 
-def compute_corrected_curtailment(n, groupby=None):
-    """
-    Compute curtailment for multi-period networks using only active generators
-    per investment period. Fixes PyPSA bug where future-vintage generators
-    inflate curtailment in earlier periods via their p_nom_opt.
-    """
-    if not isinstance(n.snapshots, pd.MultiIndex):
-        return n.statistics.curtailment(groupby=groupby)
-
-    period_results = {}
-    for period in n.investment_periods:
-        active_mask = n.get_active_assets("Generator", period)
-        active_gens = active_mask[active_mask].index
-
-        period_snaps = n.snapshots[n.snapshots.get_level_values(0) == period]
-        p_nom_opt = n.generators.loc[active_gens, "p_nom_opt"]
-        p = n.components["Generator"].dynamic.p.loc[period_snaps, active_gens]
-
-        # Time-varying p_max_pu if available; otherwise use static value
-        pmax_pnl = n.components["Generator"].dynamic.get("p_max_pu", pd.DataFrame())
-        if not pmax_pnl.empty:
-            pmax_ts = pmax_pnl.loc[period_snaps].reindex(columns=active_gens)
-            # Fill generators without a time-series p_max_pu with their static value
-            static_fallback = n.generators.loc[active_gens, "p_max_pu"]
-            pmax_ts = pmax_ts.where(pmax_ts.notna(), static_fallback, axis=1)
-        else:
-            pmax_ts = pd.DataFrame(
-                n.generators.loc[active_gens, "p_max_pu"].values[None, :],
-                index=period_snaps[:1],
-                columns=active_gens,
-            ).reindex(period_snaps, method="ffill")
-
-        curt = (pmax_ts.multiply(p_nom_opt) - p).clip(lower=0)
-        weights = n.snapshot_weightings["generators"].loc[period_snaps]
-        curt_sum = curt.multiply(weights, axis=0).sum()
-
-        if groupby is None:
-            carrier = n.generators.loc[active_gens, "carrier"].rename("carrier")
-            grouped = curt_sum.groupby(carrier).sum()
-            idx = pd.MultiIndex.from_tuples(
-                [("Generator", c) for c in grouped.index],
-                names=["component", "carrier"],
-            )
-            period_results[period] = grouped.set_axis(idx)
-        else:
-            if callable(groupby):
-                grouping_result = groupby(n, "Generator", nice_names=True)
-            else:
-                # column names, as n.statistics(groupby=[...]): "name" is the index and
-                # carriers carry their nice names, as in the statistics index
-                gens = n.generators.loc[active_gens]
-                nice = n.carriers.nice_name.where(n.carriers.nice_name.astype(bool), n.carriers.index.to_series())
-                columns = {
-                    "name": pd.Series(gens.index, index=gens.index),
-                    "carrier": gens.carrier.map(nice).fillna(gens.carrier),
-                }
-                keys = [groupby] if isinstance(groupby, str) else list(groupby)
-                grouping_result = [columns.get(k, gens.get(k)).rename(k) for k in keys]
-            if isinstance(grouping_result, list):
-                grouping = [g.loc[active_gens] if hasattr(g, "loc") else g for g in grouping_result]
-            else:
-                grouping = grouping_result.loc[active_gens]
-            grouped = curt_sum.groupby(grouping).sum()
-            # Prepend "Generator" component level to match stats_disagg index structure
-            idx = pd.MultiIndex.from_tuples(
-                [("Generator", *k) for k in grouped.index],
-                names=["component", *list(grouped.index.names)],
-            )
-            period_results[period] = grouped.set_axis(idx)
-
-    return pd.DataFrame(period_results)
-
-
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from _helpers import mock_snakemake
@@ -1438,52 +1359,9 @@ if __name__ == "__main__":
 
     if mode in ("export", "all"):
         # Export Statistics Tables
-        # lines and links of each period at that period's capacity (pypsa-bill staged branches)
+        # each period at that period's capacities (staged branches, myopic horizons)
         stats_disagg = statistics_with_staged_capacities(n, groupby=["name", "bus", "carrier"]).round(3)
         stats_summary = statistics_with_staged_capacities(n).round(2)
-
-        if isinstance(n.snapshots, pd.MultiIndex):
-            corrected_curt_summary = compute_corrected_curtailment(n).round(2)
-            corrected_curt_disagg = compute_corrected_curtailment(
-                n,
-                groupby=["name", "bus", "carrier"],
-            ).round(3)
-            gen_idx_summary = corrected_curt_summary.index.intersection(stats_summary["Curtailment"].index)
-            stats_summary.loc[gen_idx_summary, "Curtailment"] = corrected_curt_summary.loc[gen_idx_summary]
-            gen_idx_disagg = corrected_curt_disagg.index.intersection(stats_disagg["Curtailment"].index)
-            stats_disagg.loc[gen_idx_disagg, "Curtailment"] = corrected_curt_disagg.loc[gen_idx_disagg]
-
-        # In myopic mode, solve_network saves a _period_{year}.nc for each planning horizon
-        # immediately after each solve (before prepare_brownfield or apply_forced_retirements
-        # modifies p_nom). Load these to replace Installed Capacity and Optimal Capacity with
-        # correct per-period values. Falls back to single-network stats if no period files exist.
-        network_path = Path(snakemake.input.network)
-        period_files = sorted(network_path.parent.glob(f"{network_path.stem}_period_*.nc"))
-        if period_files and isinstance(stats_summary.columns, pd.MultiIndex):
-
-            def _has_col(df, name):
-                return name in df.columns.get_level_values(0)
-
-            for pf in period_files:
-                period = int(pf.stem.split("_period_")[-1])
-                np_ = pypsa.Network(str(pf))
-                sanitize_carriers(np_, snakemake.config)
-                period_stats = np_.statistics().round(2)
-                period_stats_disagg = np_.statistics(
-                    groupby=["name", "bus", "carrier"],
-                ).round(3)
-                # Use tuple key to select a single-period Series from the MultiIndex columns.
-                # Selecting by string returns a sub-DataFrame across all periods, which cannot
-                # be assigned to one column.
-                for col in ("Installed Capacity", "Optimal Capacity"):
-                    key = (col, period)
-                    if _has_col(stats_summary, col) and key in period_stats.columns:
-                        new_vals = period_stats[key].reindex(stats_summary.index)
-                        stats_summary.loc[:, key] = new_vals.fillna(stats_summary[key])
-                    if _has_col(stats_disagg, col) and key in period_stats_disagg.columns:
-                        new_vals_d = period_stats_disagg[key].reindex(stats_disagg.index)
-                        stats_disagg.loc[:, key] = new_vals_d.fillna(stats_disagg[key])
-
         stats_disagg.to_csv(snakemake.output.statistics_dissaggregated)
         stats_summary.to_csv(snakemake.output.statistics_summary)
         n.generators.to_csv(snakemake.output.generators)

@@ -70,3 +70,17 @@ def test_statistics_charge_the_uprate_at_its_reconductoring(solved):
     )
     assert stats.at[row, ("Optimal Capacity", 2030)] < plain.at[row, ("Optimal Capacity", 2030)]
     assert plain.at[row, ("Optimal Capacity", 2030)] == pytest.approx(float(solved.lines.s_nom_opt.sum()), rel=1e-6)
+
+
+def test_disaggregated_line_capex_sums_to_the_summary(solved):
+    summary = statistics_with_staged_capacities(solved).loc["Line"]
+    by_name = statistics_with_staged_capacities(solved, groupby=["name", "bus", "carrier"]).loc["Line"]
+    plain = solved.statistics(groupby=["name", "bus", "carrier"]).loc["Line"]
+    for period, last in ((2030, False), (2040, True)):
+        key = ("Capital Expenditure", period)
+        # PyPSA rounds each row to 0.01
+        assert by_name[key].sum() == pytest.approx(summary[key].sum(), abs=0.02)
+        correction = line_capex_correction(solved, period, last)
+        assert abs(correction["ac"]) > 0.1  # well above the rounding
+        if last:
+            assert (by_name[key] - plain[key]).sum() == pytest.approx(correction.sum(), abs=1e-6)

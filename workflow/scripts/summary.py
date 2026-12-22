@@ -20,8 +20,19 @@ def _iter_components(n: pypsa.Network, names) -> list:
 
 
 ###
-# TRANSMISSION PER INVESTMENT PERIOD (pypsa-bill staged capacities)
+# CAPACITIES PER INVESTMENT PERIOD (pypsa-bill staged branches, myopic horizons)
 ###
+
+# capacities whose optimum can differ from one investment period to the next
+NOMINAL_ATTRS = {
+    "Generator": ("p_nom",),
+    "StorageUnit": ("p_nom",),
+    "Store": ("e_nom",),
+    "Line": ("s_nom", "sssc_nom"),
+    "Link": ("p_nom",),
+}
+# the statistics computed from ``<attr>_opt``; the others only read dispatch, prices and ``<attr>``
+CAPACITY_STATISTICS = ("optimal_capacity", "capacity_factor", "curtailment", "capex")
 
 
 def period_capacity(static: pd.DataFrame, attr: str, period=None) -> pd.Series:
@@ -29,7 +40,8 @@ def period_capacity(static: pd.DataFrame, attr: str, period=None) -> pd.Series:
     Capacity ``attr`` (s_nom, p_nom, sssc_nom, ...) of each asset in investment period ``period``.
 
     pypsa-bill writes the capacity a staged branch has in an earlier period of a
-    perfect-foresight solve to ``<attr>_<period>_opt``; ``<attr>_opt`` is the last period's.
+    perfect-foresight solve to ``<attr>_<period>_opt``, and a myopic solve that of every
+    asset in every horizon (``store_myopic_period_columns``); ``<attr>_opt`` is the last period's.
     """
     opt = static[f"{attr}_opt"] if f"{attr}_opt" in static else static[attr]
     column = f"{attr}_{period}_opt"
@@ -38,15 +50,17 @@ def period_capacity(static: pd.DataFrame, attr: str, period=None) -> pd.Series:
     return opt
 
 
-def _staged_columns(n: pypsa.Network, period) -> dict:
-    """Capacities whose value in ``period`` differs from ``<attr>_opt``: {component: [attr, ...]}."""
-    found = {}
-    for name, attrs in (("Line", ("s_nom", "sssc_nom")), ("Link", ("p_nom",))):
-        static = n.components[name].static
-        present = [a for a in attrs if f"{a}_{period}_opt" in static and f"{a}_opt" in static]
-        if present and not static.empty:
-            found[name] = present
-    return found
+def _set_period_capacities(m: pypsa.Network, n: pypsa.Network, period) -> None:
+    """Set ``<attr>_opt`` of ``m``, a copy of ``n``, to the capacity in ``period``: zero where not active."""
+    for name, attrs in NOMINAL_ATTRS.items():
+        c = n.components[name]
+        if c.static.empty:
+            continue
+        active = _active_in(c, period)
+        for attr in attrs:
+            if f"{attr}_opt" in c.static:
+                capacity = period_capacity(c.static, attr, period).where(active, 0.0)
+                m.components[name].static[f"{attr}_opt"] = capacity
 
 
 def line_capex_correction(n: pypsa.Network, period=None, last: bool = True) -> pd.Series:
@@ -71,65 +85,69 @@ def line_capex_correction(n: pypsa.Network, period=None, last: bool = True) -> p
     )
 
 
-def _add_line_correction(stats: pd.DataFrame, key, correction: pd.Series, n: pypsa.Network) -> None:
-    """Add ``correction`` (per line) to ``stats[key]`` on the Line rows, by name or carrier."""
+def _add_line_correction(stats: pd.DataFrame, key, correction: pd.Series, n: pypsa.Network, levels: list) -> None:
+    """
+    Add ``correction`` (per line) to ``stats[key]`` on the Line rows, by name or carrier.
+
+    ``levels`` names the index levels of ``stats``, which ``n.statistics()`` leaves unnamed.
+    """
     lines = n.lines
     rows = stats.index[stats.index.get_level_values(0) == "Line"]
     if rows.empty or key not in stats.columns or not correction.abs().sum():
         return
-    names = list(stats.index.names)
-    if "name" in names:
-        per_row = correction.reindex(rows.get_level_values("name")).fillna(0.0).to_numpy()
-    elif "carrier" in names:
+    if "name" in levels:
+        per_row = correction.reindex(rows.get_level_values(levels.index("name"))).fillna(0.0).to_numpy()
+    elif levels == ["component", "carrier"]:
         # statistics label carriers by their nice name unless nice_names=False
         nice = n.carriers.nice_name.where(n.carriers.nice_name.astype(bool), n.carriers.index.to_series())
         by_carrier = correction.groupby(lines.carrier).sum()
         by_carrier = pd.concat([by_carrier, by_carrier.rename(nice).groupby(level=0).sum()])
         by_carrier = by_carrier[~by_carrier.index.duplicated()]
-        per_row = by_carrier.reindex(rows.get_level_values("carrier")).fillna(0.0).to_numpy()
+        per_row = by_carrier.reindex(rows.get_level_values(1)).fillna(0.0).to_numpy()
     elif len(rows) == 1:
         per_row = [correction.sum()]
     else:
-        logger.warning("Line capex correction skipped: statistics grouped by %s.", names)
+        logger.warning("Line capex correction skipped: statistics grouped by %s.", levels)
         return
     stats.loc[rows, key] = stats.loc[rows, key].fillna(0.0) + per_row
 
 
 def statistics_with_staged_capacities(n: pypsa.Network, **kwargs) -> pd.DataFrame:
     """
-    ``n.statistics(**kwargs)`` with transmission as built in each investment period.
+    ``n.statistics(**kwargs)`` with the capacities of each investment period.
 
-    - Staged branches (pypsa-bill) have one capacity per period, but PyPSA's statistics take
-      ``s_nom_opt``/``p_nom_opt``/``sssc_nom_opt`` (the last period's) in every period: each
-      earlier period's columns of the branch rows are recomputed on a copy at that period's.
+    - PyPSA's statistics take ``<attr>_opt`` (the last period's) in every period, although
+      staged branches (pypsa-bill) and, under myopic foresight, all assets have one capacity
+      per period: plants retire economically, transmission grows. Its curtailment also counts
+      the assets a period does not have yet, or no longer. ``CAPACITY_STATISTICS`` are
+      therefore recomputed for each period on a copy that has the capacities of that period.
     - Line capex is corrected to the reconductoring and DLR investment of each period
-      (:func:`line_capex_correction`).
+      (:func:`line_capex_correction`), with the objective weight of the period, by which
+      PyPSA multiplies capex and opex.
     """
     stats = n.statistics(**kwargs)
     periods = list(n.investment_periods)
-    multi = len(periods) >= 2 and isinstance(stats.columns, pd.MultiIndex)
-    for period in periods[:-1] if multi else []:
-        staged = _staged_columns(n, period)
-        if not staged:
-            continue
+    multi = isinstance(n.snapshots, pd.MultiIndex) and isinstance(stats.columns, pd.MultiIndex)
+    if multi:
         m = n.copy()
-        for name, attrs in staged.items():
-            static = m.components[name].static
-            for attr in attrs:
-                static[f"{attr}_opt"] = period_capacity(static, attr, period)
-        at_period = m.statistics(**kwargs)
-        rows = stats.index[stats.index.get_level_values(0).isin(list(staged))]
-        for metric in stats.columns.get_level_values(0).unique():
-            key = (metric, period)
-            if key in stats.columns and key in at_period.columns:
-                stats.loc[rows, key] = at_period[key].reindex(rows)
+        for period in periods:
+            _set_period_capacities(m, n, period)
+            for statistic in CAPACITY_STATISTICS:
+                at_period = getattr(m.statistics, statistic)(**kwargs)
+                key = (at_period.attrs["name"], period)
+                if key in stats.columns and period in at_period:
+                    # n.statistics() fills the components a statistic does not cover with 0
+                    stats[key] = at_period[period].reindex(stats.index, fill_value=0.0)
     if "Capital Expenditure" in stats.columns.get_level_values(0):
+        # a single statistic names the index levels, the table of all of them does not
+        levels = list(n.statistics.capex(**{**kwargs, "components": ["Line"]}).index.names)
         if multi:
+            weights = n.investment_period_weightings["objective"]
             for i, period in enumerate(periods):
-                correction = line_capex_correction(n, period, last=i == len(periods) - 1)
-                _add_line_correction(stats, ("Capital Expenditure", period), correction, n)
+                correction = line_capex_correction(n, period, last=i == len(periods) - 1) * weights[period]
+                _add_line_correction(stats, ("Capital Expenditure", period), correction, n, levels)
         else:
-            _add_line_correction(stats, "Capital Expenditure", line_capex_correction(n), n)
+            _add_line_correction(stats, "Capital Expenditure", line_capex_correction(n), n, levels)
     return stats
 
 
@@ -235,7 +253,7 @@ def _active_in(c, period) -> pd.Series:
     return c.get_active_assets(investment_period=period).reindex(c.static.index, fill_value=False)
 
 
-def _pre_solve(static: pd.DataFrame, attr: str) -> pd.Series:
+def pre_solve_capacity(static: pd.DataFrame, attr: str) -> pd.Series:
     """Capacity before the optimisation: ``<attr>_initial`` where the myopic loop stashed it."""
     return static[f"{attr}_initial"] if f"{attr}_initial" in static else static[attr]
 
@@ -343,7 +361,7 @@ def _asset_investment(n: pypsa.Network, period) -> list[pd.DataFrame]:
             continue
         active = _active_in(c, period).astype(float)
         capacity = period_capacity(static, attr, period)
-        built = (capacity - _pre_solve(static, attr)).clip(lower=0.0)
+        built = (capacity - pre_solve_capacity(static, attr)).clip(lower=0.0)
         segment = _segment(c_name, static.carrier)
         cost = static.capital_cost.astype(float)
         rows.append(_rows(built * cost * active, segment, period, "investment", True))
