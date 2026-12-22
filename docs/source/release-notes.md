@@ -24,6 +24,9 @@
   the capacity before the solve; it read `p_nom_max`, which each horizon lowers to what it
   keeps of a plant.
 
+- **`transmission_investment.csv` counts an HVDC corridor once.** "HVDC new build [MW]"
+  summed its `_fwd` and `_rev` links, twice the physical build. The capex row is unchanged.
+
 - **`solving: options: noisy_costs` defaults to `false`.** The noise (~1e-2 $/MWh on
   marginal costs) is below what a barrier solve without crossover resolves, so it does not
   break ties between equivalent solutions.

@@ -10,7 +10,7 @@ import pytest
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 import plot_statistics
-from summary import statistics_with_staged_capacities
+from summary import statistics_with_staged_capacities, transmission_investment
 
 PERIODS = [2030, 2040]
 HOURS = 4
@@ -146,6 +146,39 @@ def test_single_period_network_is_left_as_it_is():
     set_series(n, "Generator", "p", {"coal": 4.0})
     set_series(n, "Bus", "marginal_price", {"a": 30.0})
     pd.testing.assert_frame_equal(statistics_with_staged_capacities(n), n.statistics())
+
+
+def add_hvdc(n):
+    """Two corridors, one of two vintages, and a link without its reverse; 10 MW each before expansion."""
+    built = {  # name: MW built by (2030, 2040)
+        "x_fwd": (100.0, 300.0),
+        "x_rev": (100.0, 300.0),
+        "x_fwd_2040": (0.0, 50.0),
+        "x_rev_2040": (0.0, 50.0),
+        "single": (5.0, 7.0),
+    }
+    for name, (at_2030, at_2040) in built.items():
+        n.add("Link", name, bus0="a", bus1="b", carrier="DC", p_nom=10.0, p_nom_min=10.0, p_nom_extendable=True)
+        n.links.loc[name, "capital_cost"] = 3.0
+        n.links.loc[name, ["p_nom_2030_opt", "p_nom_opt"]] = [10.0 + at_2030, 10.0 + at_2040]
+    return built
+
+
+def test_hvdc_corridor_is_counted_once():
+    n = network()
+    built = add_hvdc(n)
+    table = transmission_investment(n)
+    assert table.at["HVDC new build [MW]", 2030] == pytest.approx(100.0 + 5.0)
+    assert table.at["HVDC new build [MW]", 2040] == pytest.approx(300.0 + 50.0 + 7.0)
+    # each link of a pair carries half of the corridor's cost, so capex sums both
+    for i, period in enumerate(PERIODS):
+        both = sum(mw[i] for mw in built.values())
+        assert table.at["HVDC new build capex [USD/a]", period] == pytest.approx(3.0 * both)
+
+
+def test_no_hvdc_is_zero():
+    table = transmission_investment(network())
+    assert (table.loc["HVDC new build [MW]"] == 0.0).all()
 
 
 def regional_network():

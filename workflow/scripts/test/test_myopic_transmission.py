@@ -81,7 +81,7 @@ def test_transmission_links_expand_after_the_first_horizon():
     assert links.loc[["dc_fwd", "dc_rev"], "p_nom"].to_numpy() == pytest.approx(10.0)
     assert links.loc[["dc_fwd", "dc_rev"], "p_nom_extendable"].all()
     table = transmission_investment(n)
-    built = 2 * (links.at["dc_fwd", "p_nom_2040_opt"] - 10.0)
+    built = links.at["dc_fwd", "p_nom_2040_opt"] - 10.0  # the pair is one corridor
     assert table.at["HVDC new build [MW]", 2040] == pytest.approx(built, rel=1e-6)
 
 

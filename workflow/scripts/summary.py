@@ -9,6 +9,7 @@ import logging
 
 import pandas as pd
 import pypsa
+from opts.bidirectional_link import bidirectional_pairs
 from pypsa.statistics import StatisticsAccessor
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,8 @@ def transmission_investment(n: pypsa.Network) -> pd.DataFrame:
 
     Capacities in MW (MVA for SSSC); costs annualized in USD/a, before the investment
     period weighting of the objective. ``base`` is the line capacity before expansion.
+    An HVDC corridor is a ``_fwd``/``_rev`` pair of links that expand together: its MW are
+    counted once, while each link carries its half of the corridor's cost.
     New build is the added capacity that is not reconductoring. Reconductoring and DLR
     costs need ``reconductor_cost*_opt``/``dlr_cost*_opt`` from solve_network
     (``store_line_upgrades``); without them they are NaN.
@@ -165,6 +168,7 @@ def transmission_investment(n: pypsa.Network) -> pd.DataFrame:
     lines = n.lines
     base = lines["s_nom_upgrade_base"] if "s_nom_upgrade_base" in lines else lines["s_nom_min"]
     dc = n.links[(n.links.carrier == "DC") & n.links.p_nom_extendable]
+    dc_reverse = list(bidirectional_pairs(dc.index).values())
     rows = {}
     for i, period in enumerate(periods):
         last = i == len(periods) - 1
@@ -206,7 +210,7 @@ def transmission_investment(n: pypsa.Network) -> pd.DataFrame:
             "SSSC capex [USD/a]": (
                 (sssc * lines_p.capital_cost_sssc).sum() if "capital_cost_sssc" in lines_p else float("nan")
             ),
-            "HVDC new build [MW]": dc_new.sum(),
+            "HVDC new build [MW]": dc_new.drop(dc_reverse).sum(),
             "HVDC new build capex [USD/a]": (dc_new * dc.capital_cost).sum() if not dc.empty else 0.0,
         }
         capex = [k for k in rows[period] if k.endswith("capex [USD/a]")]
