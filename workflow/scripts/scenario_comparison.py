@@ -397,13 +397,18 @@ def scenario_comparison(
 
 def plot_cost_comparison(
     stats,
-    n,
     variable,
     variable_units,
     title,
     figures_path,
     reference_scenario=None,
 ):
+    """
+    Bar of each scenario's capex plus opex, discounted and summed over all investment periods.
+
+    PyPSA (since 1.2.0) already multiplies both statistics by the objective weight of the
+    period, the discounted number of years it stands for, so the periods are only summed here.
+    """
     combined_df = pd.DataFrame(columns=["Scenario", "statistics"], index=[])
     for j, (scenario, stat) in enumerate(stats.items()):
         stat = stat["statistics"]
@@ -413,10 +418,7 @@ def plot_cost_comparison(
                 pd.DataFrame(
                     {
                         "Scenario": scenario,
-                        "statistics": (
-                            (stat["Capital Expenditure"].sum() + stat["Operational Expenditure"].sum())
-                            * n.investment_period_weightings.objective.values
-                        ).sum()
+                        "statistics": (stat["Capital Expenditure"].sum() + stat["Operational Expenditure"].sum()).sum()
                         / 1e9,
                     },
                     index=[j],
@@ -431,7 +433,7 @@ def plot_cost_comparison(
         title="Total System Costs",
         legend=False,
     )
-    plt.ylabel("Annualized System Costs [B$]")
+    plt.ylabel("Discounted System Costs, all periods [B$]")
     plt.savefig(
         figures_path / f"{variable}_comparison.png",
         dpi=300,
@@ -441,14 +443,14 @@ def plot_cost_comparison(
     if reference_scenario:
         combined_df = combined_df.set_index("Scenario")
         ref = combined_df.loc[reference_scenario]
-        pct_df = (combined_df - ref) / combined_df * 100
+        pct_df = (combined_df - ref) / ref * 100
         pct_df.plot(
             kind="bar",
             y="statistics",
             title="Total System Costs",
             legend=False,
         )
-        plt.ylabel("∆ Annualized System Costs [%]")
+        plt.ylabel("∆ Discounted System Costs, all periods [%]")
         plt.savefig(
             figures_path / f"{variable}_pct_comparison.png",
             dpi=300,
@@ -572,7 +574,6 @@ if __name__ == "__main__":
     title = "Scenario Comparison"
     plot_cost_comparison(
         processed_data,
-        n,
         variable,
         variable_units,
         title,

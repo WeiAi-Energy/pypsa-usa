@@ -20,6 +20,12 @@
   capex of `statistics.csv`. `transmission_investment.csv` and `system_costs.csv` are
   unaffected.
 
+- **`scenario_comparison.py` discounts the total system costs once.** The "Total System
+  Costs" bar multiplied capex and opex by the objective weight of the investment period,
+  which PyPSA already applies since 1.2.0. The bar is the discounted total over all
+  periods and is labelled so; the axis said "Annualized". The percentage chart is relative
+  to the reference scenario; it divided by each scenario's own cost.
+
 - **Capacity figures and maps under myopic foresight.** "Existing" in the capacity-additions
   figures is the capacity before the solve; it read `p_nom_max`, which each horizon lowers
   to what it keeps of a plant. The optimal and new capacity maps take the generator, storage
