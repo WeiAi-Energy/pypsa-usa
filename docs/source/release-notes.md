@@ -20,9 +20,10 @@
   capex of `statistics.csv`. `transmission_investment.csv` and `system_costs.csv` are
   unaffected.
 
-- **Capacity figures under myopic foresight.** "Existing" in the capacity-additions figures is
-  the capacity before the solve; it read `p_nom_max`, which each horizon lowers to what it
-  keeps of a plant.
+- **Capacity figures and maps under myopic foresight.** "Existing" in the capacity-additions
+  figures is the capacity before the solve; it read `p_nom_max`, which each horizon lowers
+  to what it keeps of a plant. The optimal and new capacity maps take the generator, storage
+  and link capacity of each period instead of the last one's.
 
 - **`transmission_investment.csv` counts an HVDC corridor once.** "HVDC new build [MW]"
   summed its `_fwd` and `_rev` links, twice the physical build. The capex row is unchanged.

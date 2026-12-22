@@ -72,9 +72,10 @@ def _capacity_by_bus_carrier(
     horizon,
     attr: str,
 ) -> pd.Series:
-    """Sum `attr` (e.g. p_nom, p_nom_opt) of active assets at `horizon` by (bus, carrier).
+    """Sum `attr` (p_nom or p_nom_opt) of active assets at `horizon` by (bus, carrier).
 
-    Mirrors `summary.get_capacity_brownfield` but filters by activity in `horizon`.
+    `p_nom_opt` is the capacity the assets have in `horizon`: plants can retire economically
+    from one horizon to the next, and transmission links grow.
     """
     parts = []
     for c in (n.components[name] for name in ["Generator", "StorageUnit", "Link"]):
@@ -82,11 +83,12 @@ def _capacity_by_bus_carrier(
         if not mask.any():
             continue
         df = c.static.loc[mask]
+        values = period_capacity(df, attr.removesuffix("_opt"), horizon) if attr.endswith("_opt") else df[attr]
         if c.name == "Link":
-            parts.append(df[attr].groupby([df.bus0, df.carrier]).sum().rename_axis(index={"bus0": "bus"}))
-            parts.append(df[attr].groupby([df.bus1, df.carrier]).sum().rename_axis(index={"bus1": "bus"}))
+            parts.append(values.groupby([df.bus0, df.carrier]).sum().rename_axis(index={"bus0": "bus"}))
+            parts.append(values.groupby([df.bus1, df.carrier]).sum().rename_axis(index={"bus1": "bus"}))
         else:
-            parts.append(df[attr].groupby([df.bus, df.carrier]).sum())
+            parts.append(values.groupby([df.bus, df.carrier]).sum())
     if not parts:
         return pd.Series(dtype=float, index=pd.MultiIndex.from_tuples([], names=["bus", "carrier"]))
     return pd.concat(parts)
@@ -573,15 +575,12 @@ def plot_capacity_map_by_horizon(
                 )
                 if df.empty:
                     continue
+                built = period_capacity(df, "p_nom", horizon)
                 if c.name == "Link":
-                    parts.append(
-                        df["p_nom_opt"].groupby([df.bus0, df.carrier]).sum().rename_axis(index={"bus0": "bus"}),
-                    )
-                    parts.append(
-                        df["p_nom_opt"].groupby([df.bus1, df.carrier]).sum().rename_axis(index={"bus1": "bus"}),
-                    )
+                    parts.append(built.groupby([df.bus0, df.carrier]).sum().rename_axis(index={"bus0": "bus"}))
+                    parts.append(built.groupby([df.bus1, df.carrier]).sum().rename_axis(index={"bus1": "bus"}))
                 else:
-                    parts.append(df["p_nom_opt"].groupby([df.bus, df.carrier]).sum())
+                    parts.append(built.groupby([df.bus, df.carrier]).sum())
             bus_values = (
                 pd.concat(parts)
                 if parts
