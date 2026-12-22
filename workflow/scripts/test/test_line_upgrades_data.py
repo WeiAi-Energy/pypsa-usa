@@ -12,6 +12,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from build_line_upgrades import KM_PER_MILE, annual_factor, build_line_upgrades, new_build_cost_factors
 from constants import HOURS_PER_YEAR
+from regional_cost import TransmissionCostModel
 
 YEAR = 2013
 LINE_TYPES = {230.0: "Al/St 240/40 2-bundle 220.0", 500.0: "Al/St 560/50 4-bundle 750.0"}
@@ -115,6 +116,33 @@ def test_new_build_voltage_and_impedance_factor(setup):
     assert per_line.at["ab", "dlr_new_cost"] == pytest.approx(
         annual_factor(20, 0.036, 0.015) * 80000.0 * 30.0 / KM_PER_MILE / rating
     )
+
+
+@pytest.mark.parametrize("voltage_factor", [True, False])
+def test_reconductoring_priced_at_the_lines_own_voltage(setup, voltage_factor):
+    """lines.voltage_factor sets the voltage of new circuits, not the price of reconductoring existing lines."""
+    base = setup[0]
+    base.buses["county"] = ["p01001", "p01003"]
+    route, exponent, length_factor = 100.0, -0.82, 1.25  # USD/MW per great-circle km at 500 kV
+    pairs = pd.MultiIndex.from_tuples([("p01001", "p01003"), ("p01003", "p01001")])
+    cost_model = TransmissionCostModel(
+        pair_costs=pd.Series(route, index=pairs),
+        field=pd.Series(route, index=["p01001", "p01003"]),
+        voltage_exponent=exponent,
+        dc_ratio=0.4,
+        to_dollar_year=1.0,
+        voltage_factor=voltage_factor,
+    )
+    table, per_line, _ = build(
+        setup,
+        voltage_factor=voltage_factor,
+        cost_model=cost_model,
+        length_factor=length_factor,
+    )
+    assert per_line.at["ab", "v_new"] == (345.0 if voltage_factor else 500.0)
+    for v, ratio, km, capacity in [(138.0, 0.25, 16.09344, 200.0), (345.0, 0.5, 32.18688, 600.0)]:
+        new_at_v = route * (v / 500.0) ** exponent * km / length_factor
+        assert table.at[("ab", v), "reconductor_cost"] == pytest.approx(ratio * new_at_v * capacity)
 
 
 def test_unlisted_voltage_class_is_refused(setup):

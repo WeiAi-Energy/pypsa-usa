@@ -34,6 +34,7 @@ investment (``lines.dlr.enable: false``) the dynamic ratings are not read and th
 # no `from __future__ import annotations`: snakemake inserts its preamble before
 # the script's first line, where a __future__ import is a SyntaxError
 import logging
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -124,9 +125,9 @@ def base_line_cost_per_mw(
     """Annual cost per MW of building each base line new, at its own voltage and route.
 
     With ``cost_model`` (``lines.regional_costs``) the ReEDS county-pair cost of the line's
-    voltage (or of 500 kV without ``lines.voltage_factor``) per great-circle km, as
-    ``aggregate_to_substations`` prices branches; otherwise, or where the table has no
-    value, the national HVAC overhead cost per routed km.
+    voltage per great-circle km; otherwise, or where the table has no value, the national
+    HVAC overhead cost per routed km. ``lines.voltage_factor: false`` prices new circuits at
+    500 kV, not these existing lines: reconductoring one costs the same either way.
     """
     from regional_cost import BRANCH_CAPEX_COL, assign_branch_capex, transmission_annual_factor
 
@@ -135,7 +136,7 @@ def base_line_cost_per_mw(
     national = factor * costs.at["HVAC overhead", "capex_per_mw_km"] * lines["length"]
     if cost_model is None:
         return national
-    assign_branch_capex(base_network, cost_model)
+    assign_branch_capex(base_network, replace(cost_model, voltage_factor=True))
     km = lines["length"] / max(length_factor, 1e-9)
     regional = factor * base_network.lines[BRANCH_CAPEX_COL] * km
     return regional.fillna(national)
