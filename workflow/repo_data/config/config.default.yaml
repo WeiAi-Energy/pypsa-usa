@@ -348,7 +348,7 @@ lines:
   # model, price all new AC capacity as 500 kV lines. With the HIFLD line ratings (below),
   # whether or not reconductoring/DLR is on, new build is a circuit of the line's highest
   # class, in impedance and in cost.
-  voltage_factor: true                     # true = scale by voltage class; false = price every line at 500 kV
+  voltage_factor: false                    # true = scale by voltage class; false = price every line at 500 kV
   # Reconductoring and DLR investment (needs pypsa-bill and the HIFLD line ratings: interconnect
   # usa, transmission_network: hifld, renewable_weather_years: [2012]). The base lines of each
   # model line are grouped by voltage class; the optimisation chooses per class and period the
