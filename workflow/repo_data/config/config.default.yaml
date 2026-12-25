@@ -187,7 +187,7 @@ electricity:
   # p_nom and pay annualized capex; carriers listed only above are
   # fixed (brownfield-only).
   extendable_carriers:
-    Generator:    [solar, onwind, offwind, offwind_floating, OCGT, CCGT, nuclear]
+    Generator:    [solar, onwind, offwind, offwind_floating, OCGT, CCGT, CCGT-95CCS, nuclear]
     StorageUnit:  [4hr_battery_storage]                            # Xhr_battery_storage (X = 2..10)
     Store: []                              # candidate Store carriers (e.g. H2_tank); requires sector coupling
     Link:  []                              # candidate Link carriers (e.g. HVDC)

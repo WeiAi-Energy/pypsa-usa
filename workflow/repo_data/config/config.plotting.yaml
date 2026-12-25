@@ -314,6 +314,7 @@ plotting:
     biomass-95CCS: "Biomass 95% CCS"
     OCGT: "Open-Cycle Gas"
     CCGT: "Combined-Cycle Gas"
+    CCGT-95CCS: "Combined-Cycle Gas 95% CCS"
     offwind: "Fixed Bottom Offshore Wind"
     offwind_floating: "Floating Offshore Wind"
     onwind: "Onshore Wind"
